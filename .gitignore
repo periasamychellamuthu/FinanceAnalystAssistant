@@ -1,0 +1,15 @@
+node_modules/
+.env
+.env.*
+dist/
+build/
+
+# Ignore all project-local skills by default
+.agents/skills/*
+
+# Whitelist your mentor's custom skills so they remain committed in this repo
+!.agents/skills/domain-modeling/
+!.agents/skills/grill-me/
+!.agents/skills/grill-with-docs/
+!.agents/skills/grilling/
+!.agents/skills/research/
