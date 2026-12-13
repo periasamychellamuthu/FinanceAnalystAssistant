@@ -1,0 +1,1 @@
+"""FinanceHelpDesk FastAPI application package."""

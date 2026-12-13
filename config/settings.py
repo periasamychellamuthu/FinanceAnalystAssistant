@@ -1,0 +1,84 @@
+"""Environment-backed application settings.
+
+This module intentionally contains only runtime configuration parsing. Business
+rules belong in server/.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(_PROJECT_ROOT / ".env")
+
+
+@dataclass(frozen=True)
+class Settings:
+    app_env: str = "development"
+    app_name: str = "Finance Analyst Assistant"
+    api_cors_origins: tuple[str, ...] = ("http://localhost:5173",)
+    model_provider: str = "gemini"
+    transcript_provider: str = "alpha_vantage"
+    ticker_provider: str = "yfinance"
+    period_provider: str = "yfinance"
+    gemini_api_key: str | None = None
+    gemini_model_id: str = "gemini-1.5-flash"
+    groq_api_key: str | None = None
+    groq_model_id: str = "openai/gpt-oss-120b"
+    groq_openai_base_url: str = "https://api.groq.com/openai/v1"
+    financial_modeling_prep_api_key: str | None = None
+    alpha_vantage_api_key: str | None = None
+    tavily_api_key: str | None = None
+    langsmith_tracing: bool = False
+    langsmith_project: str | None = None
+    langsmith_api_key: str | None = None
+    hf_token: str | None = None
+
+
+def _split_csv(value: str | None, default: tuple[str, ...]) -> tuple[str, ...]:
+    if not value:
+        return default
+    return tuple(item.strip() for item in value.split(",") if item.strip())
+
+
+def load_settings() -> Settings:
+    """Load settings from process environment.
+
+    Provider-specific classes validate required API keys when they are used.
+    """
+
+    return Settings(
+        app_env=os.getenv("APP_ENV", "development"),
+        app_name=os.getenv("APP_NAME", "Finance Analyst Assistant"),
+        api_cors_origins=_split_csv(
+            os.getenv("API_CORS_ORIGINS"),
+            ("http://localhost:5173",),
+        ),
+        model_provider=os.getenv("MODEL_PROVIDER", "gemini").strip().lower(),
+        transcript_provider=os.getenv("TRANSCRIPT_PROVIDER", "alpha_vantage").strip().lower(),
+        ticker_provider=os.getenv("TICKER_PROVIDER", "yfinance").strip().lower(),
+        period_provider=os.getenv("PERIOD_PROVIDER", "yfinance").strip().lower(),
+        gemini_api_key=os.getenv("GEMINI_API_KEY"),
+        gemini_model_id=os.getenv("GEMINI_MODEL_ID", "gemini-1.5-flash"),
+        groq_api_key=os.getenv("GROQ_API_KEY"),
+        groq_model_id=os.getenv("GROQ_MODEL_ID", "openai/gpt-oss-120b"),
+        groq_openai_base_url=os.getenv(
+            "GROQ_OPENAI_BASE_URL",
+            "https://api.groq.com/openai/v1",
+        ),
+        financial_modeling_prep_api_key=os.getenv("FINANCIAL_MODELING_PREP_API_KEY"),
+        alpha_vantage_api_key=os.getenv("ALPHA_VANTAGE_API_KEY"),
+        tavily_api_key=os.getenv("TAVILY_API_KEY"),
+        langsmith_tracing=os.getenv("LANGSMITH_TRACING", "false").strip().lower()
+        in {"1", "true", "yes", "on"},
+        langsmith_project=os.getenv("LANGSMITH_PROJECT"),
+        langsmith_api_key=os.getenv("LANGSMITH_API_KEY"),
+        hf_token=os.getenv("HF_TOKEN"),
+    )
+
+
+settings = load_settings()

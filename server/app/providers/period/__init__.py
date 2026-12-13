@@ -1,0 +1,1 @@
+"""Period resolver providers."""

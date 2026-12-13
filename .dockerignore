@@ -1,0 +1,59 @@
+# Git/editor state
+.git
+.gitignore
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Secrets and local env files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+
+# Python caches and virtual environments
+__pycache__/
+*.py[cod]
+*.pyo
+.python-version
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Node/frontend build artifacts
+node_modules/
+web/node_modules/
+dist/
+web/dist/
+build/
+web/build/
+.vite/
+web/.vite/
+*.tsbuildinfo
+
+# Logs/runtime output
+*.log
+logs/
+
+# Local/design-only material not needed in the backend image
+docs/Design/
+FeatureDoc/
+Notes.txt
+notes.txt
+GRILL.md
+grill.md
+AGENTS.md
+agents.md
+
+# Tests are run before image build; they are not needed at runtime
+server/tests/

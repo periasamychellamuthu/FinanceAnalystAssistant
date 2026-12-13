@@ -1,13 +1,63 @@
-node_modules/
+# macOS / editor noise
+.DS_Store
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Environment and secrets
 .env
 .env.*
+!.env.example
+
+# Python / FastAPI
+__pycache__/
+*.py[cod]
+*.pyo
+.python-version
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Tests are local-only for now
+server/tests/
+tests/
+*/tests/
+
+# Node / React / Vite
+node_modules/
+web/node_modules/
 dist/
+web/dist/
 build/
+web/build/
+.vite/
+web/.vite/
+*.tsbuildinfo
+
+# Logs and runtime output
+*.log
+logs/
+
+# Local generated project content
+FeatureDoc/
+
+# Local / reference docs not part of deployable baseline
+docs/Design/
+docs/finance-assistant-flow.drawio
+docs/research-wave-finance-free-api-limit.md
+docs/yfinance-and-api-limits.md
 
 # Ignore all project-local skills by default
 .agents/skills/*
 
-# Whitelist your mentor's custom skills so they remain committed in this repo
+# Whitelist project-approved custom skills so they remain committed in this repo
 !.agents/skills/domain-modeling/
 !.agents/skills/grill-me/
 !.agents/skills/grill-with-docs/

@@ -1,0 +1,15 @@
+# Note: the official backend image is built from the repository root:
+#   docker build -f server/Dockerfile -t finance-analyst-assistant:dev .
+#
+# That command uses the root .dockerignore file. This file is kept only as a
+# safety net for anyone experimenting with server/ as a Docker context.
+
+.env
+.env.*
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+tests/

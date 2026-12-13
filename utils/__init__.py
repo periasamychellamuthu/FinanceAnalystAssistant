@@ -1,0 +1,1 @@
+"""Pure, stateless shared utilities."""

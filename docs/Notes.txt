@@ -1,0 +1,2 @@
+PYTHONPATH=. uv run --project server uvicorn app.main:app --app-dir server --reload --port 5101
+cd web && npm install && npm run dev
