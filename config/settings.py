@@ -6,6 +6,7 @@ rules belong in server/.
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +15,38 @@ from dotenv import load_dotenv
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(_PROJECT_ROOT / ".env")
+
+
+def _load_secrets_manager_env() -> None:
+    """Load JSON environment values from AWS Secrets Manager when configured.
+
+    The deployed AgentCore runtime passes only the secret name. The runtime IAM
+    role grants permission to read it. Local development can keep using `.env`.
+    """
+
+    secret_name = os.getenv("APP_SECRET_NAME") or os.getenv("AWS_SECRET_NAME")
+    if not secret_name:
+        return
+
+    try:
+        import boto3
+    except ImportError as exc:  # pragma: no cover - deployment configuration error
+        raise RuntimeError("boto3 is required when APP_SECRET_NAME is configured") from exc
+
+    region_name = os.getenv("AWS_REGION") or os.getenv("AWS_DEFAULT_REGION")
+    client = boto3.client("secretsmanager", region_name=region_name)
+    response = client.get_secret_value(SecretId=secret_name)
+    secret_string = response.get("SecretString")
+    if not secret_string:
+        return
+
+    values = json.loads(secret_string)
+    for key, value in values.items():
+        if value is not None:
+            os.environ.setdefault(str(key), str(value))
+
+
+_load_secrets_manager_env()
 
 
 @dataclass(frozen=True)

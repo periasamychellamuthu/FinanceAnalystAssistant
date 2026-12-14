@@ -105,6 +105,7 @@ docker run --rm -p 8080:8080 \
   -e TICKER_PROVIDER=yfinance \
   -e PERIOD_PROVIDER=yfinance \
   -e GEMINI_API_KEY="replace-with-real-value" \
+  -e GEMINI_MODEL_ID="gemini-1.5-flash" \
   -e ALPHA_VANTAGE_API_KEY="replace-with-real-value" \
   finance-analyst-assistant:dev
 ```
@@ -117,7 +118,15 @@ curl http://localhost:8080/health
 
 ## Push image to Amazon ECR
 
-Set shell variables:
+Amazon ECR is AWS's Docker image storage. The goal of this step is:
+
+```text
+local Docker image -> ECR repository -> AgentCore can run that image
+```
+
+Run these commands from the repository root.
+
+### 1. Set shell variables
 
 ```bash
 export AWS_REGION=us-west-2
@@ -126,7 +135,34 @@ export APP_NAME=finance-analyst-assistant
 export IMAGE_TAG=v0.1.0
 ```
 
-Create the ECR repository once:
+Explanation:
+
+| Command | Meaning |
+|---|---|
+| `export AWS_REGION=us-west-2` | Stores the AWS region in a variable so the same value can be reused. |
+| `export AWS_ACCOUNT_ID=465273937288` | Stores the AWS account ID. ECR image URLs include the account ID. |
+| `export APP_NAME=finance-analyst-assistant` | Stores the ECR repository/app name. |
+| `export IMAGE_TAG=v0.1.0` | Stores the image version tag. This lets us identify exactly which app version was pushed. |
+
+These variables only exist in the current terminal session. If a new terminal is opened, set them again.
+
+### 2. Confirm AWS identity
+
+```bash
+aws sts get-caller-identity
+```
+
+Explanation:
+
+This checks which AWS account the CLI is currently using. Confirm the returned account is:
+
+```text
+465273937288
+```
+
+If the account is different, stop before creating or pushing resources.
+
+### 3. Create the ECR repository
 
 ```bash
 aws ecr create-repository \
@@ -134,43 +170,405 @@ aws ecr create-repository \
   --region "$AWS_REGION"
 ```
 
-Login Docker to ECR:
+Explanation:
+
+| Part | Meaning |
+|---|---|
+| `aws ecr create-repository` | Creates a Docker image repository in Amazon ECR. |
+| `--repository-name "$APP_NAME"` | Uses `finance-analyst-assistant` as the repository name. |
+| `--region "$AWS_REGION"` | Creates it in `us-west-2`. |
+
+Run this only once. If AWS says the repository already exists, that is okay. Continue to the next step.
+
+### 4. Login Docker to ECR
 
 ```bash
 aws ecr get-login-password --region "$AWS_REGION" | \
   docker login --username AWS --password-stdin "$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
 ```
 
-Build and tag:
+Explanation:
+
+This allows local Docker to push images into your AWS ECR account.
+
+| Part | Meaning |
+|---|---|
+| `aws ecr get-login-password` | Gets a temporary ECR login password from AWS. |
+| `--region "$AWS_REGION"` | Gets the password for `us-west-2`. |
+| `|` | Sends the password into the next command without printing it. |
+| `docker login` | Logs Docker into the ECR registry. |
+| `--username AWS` | ECR uses the username `AWS`. |
+| `--password-stdin` | Reads the password safely from the previous command. |
+| `$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com` | This is your private ECR registry URL. |
+
+Expected output:
+
+```text
+Login Succeeded
+```
+
+### 5. Build the Docker image
 
 ```bash
 docker build -f server/Dockerfile -t "$APP_NAME:$IMAGE_TAG" .
+```
+
+Explanation:
+
+| Part | Meaning |
+|---|---|
+| `docker build` | Builds a Docker image from the project code. |
+| `-f server/Dockerfile` | Uses the backend Dockerfile. |
+| `-t "$APP_NAME:$IMAGE_TAG"` | Names the local image `finance-analyst-assistant:v0.1.0`. |
+| `.` | Uses the repository root as the build context. This is required because the backend imports `config/` and `utils/`. |
+
+After this, the image exists only on your machine.
+
+### 6. Tag the image for ECR
+
+```bash
 docker tag "$APP_NAME:$IMAGE_TAG" "$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$APP_NAME:$IMAGE_TAG"
 docker tag "$APP_NAME:$IMAGE_TAG" "$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$APP_NAME:dev"
 ```
 
-Push:
+Explanation:
+
+Docker needs the image name to include the ECR registry URL before it can push to AWS.
+
+| Tag | Purpose |
+|---|---|
+| `v0.1.0` | Fixed version tag. Good for rollback and release tracking. |
+| `dev` | Moving dev tag. Good for the current development deployment. |
+
+Both tags point to the same local image.
+
+### 7. Push the image to ECR
 
 ```bash
 docker push "$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$APP_NAME:$IMAGE_TAG"
 docker push "$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$APP_NAME:dev"
 ```
 
+Explanation:
+
+| Command | Meaning |
+|---|---|
+| First `docker push` | Uploads the immutable version image, for example `v0.1.0`. |
+| Second `docker push` | Uploads/updates the `dev` tag. |
+
+After this step, AWS can access the image from ECR.
+
+### 8. Confirm the image exists
+
+```bash
+aws ecr describe-images \
+  --repository-name "$APP_NAME" \
+  --region "$AWS_REGION"
+```
+
+Explanation:
+
+This lists the images in the ECR repository. Confirm these tags exist:
+
+```text
+v0.1.0
+dev
+```
+
 ## Create the dev app secret
 
-Use the AWS console for the first secret if you want to avoid real keys appearing in shell history.
+Secrets Manager stores runtime values that must not be committed to Git or baked into the Docker image.
 
-CLI shape:
+Recommended secret name:
+
+```text
+/finance-analyst-assistant/dev/app-env
+```
+
+### 1. Set secret variables
+
+```bash
+export AWS_REGION=us-west-2
+export APP_NAME=finance-analyst-assistant
+export STAGE=dev
+export SECRET_NAME=/$APP_NAME/$STAGE/app-env
+```
+
+Explanation:
+
+| Variable | Meaning |
+|---|---|
+| `AWS_REGION` | AWS region where the secret will be created. |
+| `APP_NAME` | Application/resource name. |
+| `STAGE` | Deployment environment. Here it is `dev`. |
+| `SECRET_NAME` | Final Secrets Manager path: `/finance-analyst-assistant/dev/app-env`. |
+
+### 2. Create a temporary local secret file
+
+```bash
+nano /tmp/finance-assistant-secret.json
+```
+
+Paste this JSON and replace the real key values:
+
+```json
+{
+  "GEMINI_API_KEY": "replace-with-real-gemini-key",
+  "GEMINI_MODEL_ID": "gemini-1.5-flash",
+  "ALPHA_VANTAGE_API_KEY": "replace-with-real-alpha-vantage-key",
+  "MODEL_PROVIDER": "gemini",
+  "TRANSCRIPT_PROVIDER": "alpha_vantage",
+  "TICKER_PROVIDER": "yfinance",
+  "PERIOD_PROVIDER": "yfinance",
+  "APP_ENV": "dev",
+  "APP_NAME": "Finance Analyst Assistant",
+  "API_CORS_ORIGINS": "http://localhost:5173"
+}
+```
+
+Explanation:
+
+| Key | Meaning |
+|---|---|
+| `GEMINI_API_KEY` | API key used by the Gemini model provider. |
+| `GEMINI_MODEL_ID` | Gemini model name the app should use, for example `gemini-1.5-flash`. |
+| `ALPHA_VANTAGE_API_KEY` | API key used to fetch earnings-call transcripts. |
+| `MODEL_PROVIDER` | Selects the model provider implementation. |
+| `TRANSCRIPT_PROVIDER` | Selects transcript provider. |
+| `TICKER_PROVIDER` | Uses `yfinance` for ticker resolution. |
+| `PERIOD_PROVIDER` | Uses `yfinance` for period resolution. |
+| `APP_ENV` | Runtime environment label. |
+| `APP_NAME` | Display/runtime app name. |
+| `API_CORS_ORIGINS` | Allowed frontend origin for local dev. Update after frontend deployment. |
+
+`yfinance` does not need an API key.
+
+### 3. Create the secret in AWS
 
 ```bash
 aws secretsmanager create-secret \
-  --name /finance-analyst-assistant/dev/app-env \
-  --description "Finance Analyst Assistant dev runtime environment" \
-  --secret-string file://app-env.dev.secret.json \
-  --region us-west-2
+  --name "$SECRET_NAME" \
+  --description "Finance Analyst Assistant dev app environment" \
+  --secret-string file:///tmp/finance-assistant-secret.json \
+  --region "$AWS_REGION"
 ```
 
-`app-env.dev.secret.json` should be local only and must not be committed.
+Explanation:
+
+| Part | Meaning |
+|---|---|
+| `aws secretsmanager create-secret` | Creates a new secret in AWS Secrets Manager. |
+| `--name "$SECRET_NAME"` | Uses `/finance-analyst-assistant/dev/app-env`. |
+| `--description` | Human-readable description in AWS. |
+| `--secret-string file://...` | Uploads the JSON file content as the secret value. |
+| `--region "$AWS_REGION"` | Creates it in `us-west-2`. |
+
+If the secret already exists, update it instead:
+
+```bash
+aws secretsmanager update-secret \
+  --secret-id "$SECRET_NAME" \
+  --secret-string file:///tmp/finance-assistant-secret.json \
+  --region "$AWS_REGION"
+```
+
+### 4. Verify the secret metadata
+
+```bash
+aws secretsmanager describe-secret \
+  --secret-id "$SECRET_NAME" \
+  --region "$AWS_REGION"
+```
+
+This confirms the secret exists. It does not print the secret values.
+
+### 5. Delete the temporary local secret file
+
+```bash
+rm /tmp/finance-assistant-secret.json
+```
+
+This is important because the file contains real API keys and should not stay on the laptop.
+
+## Create IAM role for AgentCore runtime
+
+This IAM role is used by AgentCore while running the backend container.
+
+It allows AgentCore to:
+
+```text
+pull Docker image from ECR
+read app config from Secrets Manager
+write logs to CloudWatch
+```
+
+### 1. Set IAM variables
+
+```bash
+export AWS_REGION=us-west-2
+export AWS_ACCOUNT_ID=465273937288
+export APP_NAME=finance-analyst-assistant
+export STAGE=dev
+export ROLE_NAME=finance-analyst-assistant-agentcore-dev-role
+```
+
+Explanation:
+
+| Variable | Meaning |
+|---|---|
+| `AWS_REGION` | AWS region where resources exist. |
+| `AWS_ACCOUNT_ID` | Your AWS account ID. |
+| `APP_NAME` | ECR repository/app name. |
+| `STAGE` | Environment name, here `dev`. |
+| `ROLE_NAME` | IAM role name AgentCore will use. |
+
+### 2. Create trust policy
+
+```bash
+cat > /tmp/agentcore-trust-policy.json <<'EOF'
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": {
+        "Service": "bedrock-agentcore.amazonaws.com"
+      },
+      "Action": "sts:AssumeRole"
+    }
+  ]
+}
+EOF
+```
+
+Explanation:
+
+This says:
+
+```text
+AWS Bedrock AgentCore is allowed to use this IAM role.
+```
+
+Without this trust policy, AgentCore cannot assume the role.
+
+### 3. Create the IAM role
+
+```bash
+aws iam create-role \
+  --role-name "$ROLE_NAME" \
+  --assume-role-policy-document file:///tmp/agentcore-trust-policy.json
+```
+
+Explanation:
+
+| Part | Meaning |
+|---|---|
+| `aws iam create-role` | Creates a new IAM role. |
+| `--role-name` | Uses `finance-analyst-assistant-agentcore-dev-role`. |
+| `--assume-role-policy-document` | Attaches the trust policy created above. |
+
+If the role already exists, continue to the permission policy step.
+
+### 4. Create runtime permission policy
+
+Important: use `<<EOF`, not `<<'EOF'`, because variables must be converted into real AWS values.
+
+```bash
+cat > /tmp/agentcore-runtime-policy.json <<EOF
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadAppSecret",
+      "Effect": "Allow",
+      "Action": [
+        "secretsmanager:GetSecretValue"
+      ],
+      "Resource": "arn:aws:secretsmanager:${AWS_REGION}:${AWS_ACCOUNT_ID}:secret:/${APP_NAME}/${STAGE}/app-env-*"
+    },
+    {
+      "Sid": "GetEcrAuthToken",
+      "Effect": "Allow",
+      "Action": [
+        "ecr:GetAuthorizationToken"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ReadEcrImage",
+      "Effect": "Allow",
+      "Action": [
+        "ecr:BatchGetImage",
+        "ecr:GetDownloadUrlForLayer",
+        "ecr:BatchCheckLayerAvailability"
+      ],
+      "Resource": "arn:aws:ecr:${AWS_REGION}:${AWS_ACCOUNT_ID}:repository/${APP_NAME}"
+    },
+    {
+      "Sid": "WriteCloudWatchLogs",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
+EOF
+```
+
+Explanation:
+
+| Policy block | Meaning |
+|---|---|
+| `ReadAppSecret` | Allows reading `/finance-analyst-assistant/dev/app-env` from Secrets Manager. |
+| `GetEcrAuthToken` | Allows AWS to authenticate with ECR. |
+| `ReadEcrImage` | Allows pulling the Docker image from ECR. |
+| `WriteCloudWatchLogs` | Allows writing backend logs to CloudWatch. |
+
+Check the generated file:
+
+```bash
+cat /tmp/agentcore-runtime-policy.json
+```
+
+Confirm it contains real values like `us-west-2` and `465273937288`, not `$AWS_REGION`.
+
+### 5. Attach permission policy to role
+
+```bash
+aws iam put-role-policy \
+  --role-name "$ROLE_NAME" \
+  --policy-name finance-analyst-assistant-agentcore-dev-policy \
+  --policy-document file:///tmp/agentcore-runtime-policy.json
+```
+
+Explanation:
+
+This attaches the permission policy directly to the AgentCore runtime role.
+
+### 6. Verify role
+
+```bash
+aws iam get-role --role-name "$ROLE_NAME"
+```
+
+Save the `Arn` value. It should look like:
+
+```text
+arn:aws:iam::465273937288:role/finance-analyst-assistant-agentcore-dev-role
+```
+
+### 7. Delete local temp policy files
+
+```bash
+rm /tmp/agentcore-trust-policy.json
+rm /tmp/agentcore-runtime-policy.json
+```
+
+These files are not needed after the role and policy are created.
 
 ## AgentCore runtime purpose
 
@@ -185,6 +583,116 @@ AgentCore runtime
 ```
 
 No duplicate agent logic should be implemented for AgentCore. If AgentCore later requires a handler-style adapter instead of HTTP, add a small adapter that calls the existing orchestrator runtime.
+
+## Create AgentCore runtime
+
+Important: AgentCore runtime names allow letters, numbers, and underscores. Use underscores, not hyphens.
+
+Runtime name:
+
+```text
+finance_analyst_assistant_dev
+```
+
+### 1. Set runtime variables
+
+```bash
+export AWS_REGION=us-west-2
+export AWS_ACCOUNT_ID=465273937288
+export APP_NAME=finance-analyst-assistant
+export STAGE=dev
+export IMAGE_TAG=v0.1.1
+export RUNTIME_NAME=finance_analyst_assistant_dev
+export ROLE_NAME=finance-analyst-assistant-agentcore-dev-role
+export ROLE_ARN=arn:aws:iam::465273937288:role/finance-analyst-assistant-agentcore-dev-role
+export SECRET_NAME=/$APP_NAME/$STAGE/app-env
+export CONTAINER_URI=$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$APP_NAME:$IMAGE_TAG
+```
+
+Explanation:
+
+| Variable | Meaning |
+|---|---|
+| `IMAGE_TAG` | Docker image version AgentCore should run. Use the latest pushed deployment image. |
+| `RUNTIME_NAME` | AgentCore runtime name. Underscores are used because hyphens are not allowed. |
+| `ROLE_ARN` | IAM role AgentCore uses to pull image, read secret, and write logs. |
+| `SECRET_NAME` | Secrets Manager path read by the app at startup. |
+| `CONTAINER_URI` | Full ECR image URI. |
+
+### 2. Create AgentCore runtime
+
+```bash
+aws bedrock-agentcore-control create-agent-runtime \
+  --agent-runtime-name "$RUNTIME_NAME" \
+  --agent-runtime-artifact "containerConfiguration={containerUri=$CONTAINER_URI}" \
+  --role-arn "$ROLE_ARN" \
+  --network-configuration "networkMode=PUBLIC" \
+  --protocol-configuration "serverProtocol=HTTP" \
+  --environment-variables "APP_SECRET_NAME=$SECRET_NAME,AWS_REGION=$AWS_REGION,AWS_DEFAULT_REGION=$AWS_REGION" \
+  --description "Finance Analyst Assistant dev runtime" \
+  --tags "app=$APP_NAME,stage=$STAGE" \
+  --region "$AWS_REGION"
+```
+
+Explanation:
+
+| Part | Meaning |
+|---|---|
+| `create-agent-runtime` | Creates the AWS-managed runtime for the backend agent. |
+| `--agent-runtime-name` | Names the runtime. |
+| `--agent-runtime-artifact` | Points AgentCore to the ECR Docker image. |
+| `--role-arn` | Gives AgentCore permission to access required AWS services. |
+| `networkMode=PUBLIC` | Keeps first dev deployment simple with outbound internet access. |
+| `serverProtocol=HTTP` | Tells AgentCore this container serves HTTP requests. |
+| `APP_SECRET_NAME` | Tells the app which Secrets Manager secret to load. |
+| `AWS_REGION` | Region used by AWS SDK inside the container. |
+| `--tags` | Adds metadata for tracking resources. |
+
+Save these values from the output:
+
+```text
+agentRuntimeId
+agentRuntimeArn
+agentRuntimeVersion
+status
+```
+
+### 3. Check runtime status
+
+```bash
+aws bedrock-agentcore-control get-agent-runtime \
+  --agent-runtime-id "replace-with-agent-runtime-id" \
+  --region "$AWS_REGION"
+```
+
+Wait until status is ready/active before creating endpoint.
+
+### 4. Create runtime endpoint
+
+```bash
+aws bedrock-agentcore-control create-agent-runtime-endpoint \
+  --agent-runtime-id "replace-with-agent-runtime-id" \
+  --name dev \
+  --agent-runtime-version "replace-with-agent-runtime-version" \
+  --description "Dev endpoint for Finance Analyst Assistant" \
+  --tags "app=$APP_NAME,stage=$STAGE" \
+  --region "$AWS_REGION"
+```
+
+Explanation:
+
+The runtime is the deployed container. The endpoint is the callable entry point for that runtime version.
+
+### 5. Verify endpoint
+
+```bash
+aws bedrock-agentcore-control get-agent-runtime-endpoint \
+  --agent-runtime-id "replace-with-agent-runtime-id" \
+  --endpoint-name dev \
+  --region "$AWS_REGION"
+```
+
+Save the endpoint details from the output for testing.
 
 ## First AWS deployment checklist
 
