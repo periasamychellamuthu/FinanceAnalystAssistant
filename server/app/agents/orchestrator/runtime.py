@@ -8,30 +8,42 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 from app.agents.earnings_call_summariser.schemas import EarningsCallSummariserResponse
+from app.agents.live_price.schemas import LivePriceResponse
+from app.agents.news_sentiment.schemas import NewsSentimentResponse
+from app.agents.ratio_retriever.schemas import RatioRetrieverResponse
 
 from app.agents.earnings_call_summariser.schemas import ProviderTraceItem
-from app.agents.orchestrator.schemas import (
-    AssistantQueryRequest,
-    AssistantQueryResponse,
+from app.agents.orchestrator.schemas import AssistantQueryRequest, AssistantQueryResponse
+from app.tools.finance import (
+    EarningsCallPeriodResolverTool,
+    EarningsCallSummariserTool,
+    LivePriceTool,
+    OrchestratorToolError,
+    NewsSentimentTool,
+    RatioTool,
+    TickerResolverTool,
+)
+from app.providers.model.base import ModelProvider, ModelToolResult
+from app.providers.model.factory import get_model_provider
+from app.providers.period.base import PeriodResolver
+from app.providers.price.base import LatestStockPriceProvider
+from app.providers.ratios.base import CompanyRatioProvider
+from app.providers.ticker.base import TickerResolver
+from app.providers.transcript.base import TranscriptProvider
+from app.tools.registry import finance_model_tools
+from app.tools.schemas import (
     ResolveEarningsCallPeriodToolInput,
     ResolveTickerToolInput,
     RunEarningsCallSummariserToolInput,
+    RunLivePriceToolInput,
+    RunNewsSentimentToolInput,
+    RunRatioToolInput,
 )
-from app.agents.orchestrator.tools import (
-    EarningsCallPeriodResolverTool,
-    EarningsCallSummariserTool,
-    OrchestratorToolError,
-    TickerResolverTool,
-)
-from app.providers.model.base import ModelProvider, ModelTool, ModelToolResult
-from app.providers.model.factory import get_model_provider
-from app.providers.period.base import PeriodResolver
-from app.providers.ticker.base import TickerResolver
-from app.providers.transcript.base import TranscriptProvider
 
 
 PROMPT_PATH = Path(__file__).resolve().parent / "orchestrator.md"
 MAX_TOOL_STEPS = 6
+SpecialistResponse = EarningsCallSummariserResponse | LivePriceResponse | RatioRetrieverResponse | NewsSentimentResponse
 
 
 class FinanceAssistantOrchestratorRuntime:
@@ -43,11 +55,15 @@ class FinanceAssistantOrchestratorRuntime:
         ticker_resolver: TickerResolver | None = None,
         transcript_provider: TranscriptProvider | None = None,
         period_resolver: PeriodResolver | None = None,
+        price_provider: LatestStockPriceProvider | None = None,
+        ratio_provider: CompanyRatioProvider | None = None,
     ) -> None:
         self.model_provider = model_provider
         self.ticker_resolver = ticker_resolver
         self.transcript_provider = transcript_provider
         self.period_resolver = period_resolver
+        self.price_provider = price_provider
+        self.ratio_provider = ratio_provider
 
     async def invoke(self, request: AssistantQueryRequest) -> AssistantQueryResponse:
         model_provider = self.model_provider or get_model_provider()
@@ -55,7 +71,7 @@ class FinanceAssistantOrchestratorRuntime:
             {"role": "system", "content": PROMPT_PATH.read_text(encoding="utf-8")},
             {"role": "user", "content": request.query},
         ]
-        tool_cache: dict[str, tuple[str, EarningsCallSummariserResponse | None]] = {}
+        tool_cache: dict[str, tuple[str, SpecialistResponse | None]] = {}
         trace = [
             ProviderTraceItem(
                 provider="orchestrator",
@@ -65,19 +81,25 @@ class FinanceAssistantOrchestratorRuntime:
             )
         ]
         earnings_call_response = None
+        live_price_response = None
+        ratio_retriever_response = None
+        news_sentiment_response = None
         warnings: list[str] = []
 
         for _ in range(MAX_TOOL_STEPS):
-            response = await model_provider.invoke_with_tools(messages, _model_tools())
+            response = await model_provider.invoke_with_tools(messages, finance_model_tools())
             messages.append(response.as_message())
 
             if not response.tool_calls:
                 message = response.content or "I need more details to continue."
                 return AssistantQueryResponse(
-                    status=_status_from_message(message),
+                    status=_response_status(message, live_price_response, ratio_retriever_response, news_sentiment_response),
                     message=message,
                     follow_up_question=message if _looks_like_question(message) else None,
                     earnings_call_response=earnings_call_response,
+                    live_price_response=live_price_response,
+                    ratio_retriever_response=ratio_retriever_response,
+                    news_sentiment_response=news_sentiment_response,
                     warnings=warnings,
                     provider_trace=trace,
                 )
@@ -90,8 +112,20 @@ class FinanceAssistantOrchestratorRuntime:
                         model_provider,
                         tool_cache,
                     )
-                    if specialist_response is not None:
+                    if isinstance(specialist_response, EarningsCallSummariserResponse):
                         earnings_call_response = specialist_response
+                        if not from_cache:
+                            warnings.extend(specialist_response.warnings)
+                    elif isinstance(specialist_response, LivePriceResponse):
+                        live_price_response = specialist_response
+                        if not from_cache:
+                            warnings.extend(specialist_response.warnings)
+                    elif isinstance(specialist_response, RatioRetrieverResponse):
+                        ratio_retriever_response = specialist_response
+                        if not from_cache:
+                            warnings.extend(specialist_response.warnings)
+                    elif isinstance(specialist_response, NewsSentimentResponse):
+                        news_sentiment_response = specialist_response
                         if not from_cache:
                             warnings.extend(specialist_response.warnings)
                     status = "cached" if from_cache else "success"
@@ -119,6 +153,9 @@ class FinanceAssistantOrchestratorRuntime:
             status="error",
             message="The assistant could not finish within the tool-call limit.",
             earnings_call_response=earnings_call_response,
+            live_price_response=live_price_response,
+            ratio_retriever_response=ratio_retriever_response,
+            news_sentiment_response=news_sentiment_response,
             warnings=[*warnings, "Tool-call limit reached."],
             provider_trace=trace,
         )
@@ -128,8 +165,8 @@ class FinanceAssistantOrchestratorRuntime:
         name: str,
         args: dict[str, Any],
         model_provider: ModelProvider,
-        tool_cache: dict[str, tuple[str, EarningsCallSummariserResponse | None]],
-    ) -> tuple[str, EarningsCallSummariserResponse | None, bool]:
+        tool_cache: dict[str, tuple[str, SpecialistResponse | None]],
+    ) -> tuple[str, SpecialistResponse | None, bool]:
         cache_key = _tool_cache_key(name, args)
         cached = tool_cache.get(cache_key)
         if cached is not None:
@@ -153,6 +190,21 @@ class FinanceAssistantOrchestratorRuntime:
                 model_provider=model_provider,
                 period_resolver=self.period_resolver,
             ).invoke(payload)
+            content = result.model_dump_json()
+            specialist_response = result
+        elif name == "run_live_price":
+            payload = RunLivePriceToolInput.model_validate(args)
+            result = await LivePriceTool(price_provider=self.price_provider).invoke(payload)
+            content = result.model_dump_json()
+            specialist_response = result
+        elif name == "ratio_tool":
+            payload = RunRatioToolInput.model_validate(args)
+            result = await RatioTool(ratio_provider=self.ratio_provider).invoke(payload)
+            content = result.model_dump_json()
+            specialist_response = result
+        elif name == "run_news_sentiment":
+            payload = RunNewsSentimentToolInput.model_validate(args)
+            result = await NewsSentimentTool(model_provider=model_provider).invoke(payload)
             content = result.model_dump_json()
             specialist_response = result
         else:
@@ -179,27 +231,18 @@ def _tool_result_message(result: ModelToolResult) -> dict[str, str]:
     }
 
 
-def _model_tools() -> list[ModelTool]:
-    return [
-        ModelTool(
-            name="resolve_ticker",
-            description="Resolve a company name into a deterministic ticker symbol.",
-            args_schema=ResolveTickerToolInput,
-        ),
-        ModelTool(
-            name="resolve_earnings_call_period",
-            description="Resolve an earnings-call period request into concrete fiscal year/quarter targets.",
-            args_schema=ResolveEarningsCallPeriodToolInput,
-        ),
-        ModelTool(
-            name="run_earnings_call_summariser",
-            description="Run the earnings-call summariser for a known ticker and period.",
-            args_schema=RunEarningsCallSummariserToolInput,
-        ),
-    ]
-
-
-def _status_from_message(message: str) -> str:
+def _response_status(
+    message: str,
+    live_price_response: LivePriceResponse | None,
+    ratio_retriever_response: RatioRetrieverResponse | None,
+    news_sentiment_response: NewsSentimentResponse | None,
+) -> str:
+    if live_price_response is not None and live_price_response.status != "success":
+        return live_price_response.status
+    if ratio_retriever_response is not None and ratio_retriever_response.status != "success":
+        return ratio_retriever_response.status
+    if news_sentiment_response is not None and news_sentiment_response.status != "success":
+        return news_sentiment_response.status
     return "needs_clarification" if _looks_like_question(message) else "success"
 
 

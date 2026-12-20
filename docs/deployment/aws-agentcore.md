@@ -88,6 +88,8 @@ From the repository root:
 docker build -f server/Dockerfile -t finance-analyst-assistant:dev .
 ```
 
+If package download fails with timeout from `files.pythonhosted.org`, retry the same command. The Dockerfile already sets a longer `uv` timeout, one-at-a-time downloads, and multiple retries because dependencies like `langchain-google-genai` can occasionally fail due to network timeouts.
+
 Run it locally with environment variables from `.env`:
 
 ```bash
@@ -253,8 +255,17 @@ Explanation:
 
 | Command | Meaning |
 |---|---|
-| First `docker push` | Uploads the immutable version image, for example `v0.1.0`. |
-| Second `docker push` | Uploads/updates the `dev` tag. |
+| First `docker push` | Uploads the fixed release tag, for example `v0.1.1`. This tag should not move after release. Use it for rollback and exact deployment tracking. |
+| Second `docker push` | Uploads or updates the moving `dev` tag. This always represents the latest dev image you want to test. |
+
+Simple example:
+
+```text
+v0.1.1 = exact version image
+dev    = latest dev image pointer
+```
+
+AgentCore should normally run the fixed version tag, for example `v0.1.1`, so we know exactly what code is deployed.
 
 After this step, AWS can access the image from ECR.
 
@@ -584,6 +595,34 @@ AgentCore runtime
 
 No duplicate agent logic should be implemented for AgentCore. If AgentCore later requires a handler-style adapter instead of HTTP, add a small adapter that calls the existing orchestrator runtime.
 
+## After ECR push: what comes next
+
+Once the image is pushed to ECR, the Docker packaging part is complete.
+
+Next order:
+
+```text
+1. Confirm image exists in ECR
+2. Confirm Secrets Manager secret exists
+3. Confirm IAM runtime role exists
+4. Create AgentCore runtime using ECR image + IAM role
+5. Create AgentCore endpoint
+6. Test deployed runtime
+```
+
+The most important values needed for AgentCore are:
+
+```text
+Container image URI:
+465273937288.dkr.ecr.us-west-2.amazonaws.com/finance-analyst-assistant:v0.1.1
+
+Runtime role ARN:
+arn:aws:iam::465273937288:role/finance-analyst-assistant-agentcore-dev-role
+
+Secret name:
+/finance-analyst-assistant/dev/app-env
+```
+
 ## Create AgentCore runtime
 
 Important: AgentCore runtime names allow letters, numbers, and underscores. Use underscores, not hyphens.
@@ -694,6 +733,204 @@ aws bedrock-agentcore-control get-agent-runtime-endpoint \
 
 Save the endpoint details from the output for testing.
 
+## Fallback deployment: AWS App Runner
+
+Use this path if AgentCore quota is not available yet.
+
+App Runner runs the same ECR Docker image as a normal HTTP web service.
+
+```text
+ECR image -> AWS App Runner -> FastAPI backend
+```
+
+### App Runner roles
+
+App Runner needs two roles:
+
+| Role | Purpose |
+|---|---|
+| Access role | Allows App Runner to pull the private ECR image. |
+| Instance role | Allows the running app container to read Secrets Manager. |
+
+### 1. Set variables
+
+```bash
+export AWS_REGION=us-west-2
+export AWS_ACCOUNT_ID=465273937288
+export APP_NAME=finance-analyst-assistant
+export STAGE=dev
+export IMAGE_TAG=v0.1.1
+export SERVICE_NAME=finance-analyst-assistant-dev
+export SECRET_NAME=/$APP_NAME/$STAGE/app-env
+export CONTAINER_URI=$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$APP_NAME:$IMAGE_TAG
+export APPRUNNER_ECR_ACCESS_ROLE=finance-analyst-assistant-apprunner-ecr-access-role
+export APPRUNNER_INSTANCE_ROLE=finance-analyst-assistant-apprunner-instance-role
+```
+
+### 2. Create ECR access role
+
+```bash
+cat > /tmp/apprunner-ecr-trust-policy.json <<'EOF'
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": {
+        "Service": "build.apprunner.amazonaws.com"
+      },
+      "Action": "sts:AssumeRole"
+    }
+  ]
+}
+EOF
+
+aws iam create-role \
+  --role-name "$APPRUNNER_ECR_ACCESS_ROLE" \
+  --assume-role-policy-document file:///tmp/apprunner-ecr-trust-policy.json
+
+aws iam attach-role-policy \
+  --role-name "$APPRUNNER_ECR_ACCESS_ROLE" \
+  --policy-arn arn:aws:iam::aws:policy/service-role/AWSAppRunnerServicePolicyForECRAccess
+```
+
+Explanation:
+
+```text
+This role lets App Runner download the Docker image from private ECR.
+```
+
+### 3. Create App Runner instance role
+
+```bash
+cat > /tmp/apprunner-instance-trust-policy.json <<'EOF'
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": {
+        "Service": "tasks.apprunner.amazonaws.com"
+      },
+      "Action": "sts:AssumeRole"
+    }
+  ]
+}
+EOF
+
+aws iam create-role \
+  --role-name "$APPRUNNER_INSTANCE_ROLE" \
+  --assume-role-policy-document file:///tmp/apprunner-instance-trust-policy.json
+```
+
+Explanation:
+
+```text
+This role is used by the running backend container.
+```
+
+### 4. Allow instance role to read app secret
+
+```bash
+cat > /tmp/apprunner-instance-policy.json <<EOF
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadAppSecret",
+      "Effect": "Allow",
+      "Action": [
+        "secretsmanager:GetSecretValue"
+      ],
+      "Resource": "arn:aws:secretsmanager:${AWS_REGION}:${AWS_ACCOUNT_ID}:secret:/${APP_NAME}/${STAGE}/app-env-*"
+    }
+  ]
+}
+EOF
+
+aws iam put-role-policy \
+  --role-name "$APPRUNNER_INSTANCE_ROLE" \
+  --policy-name finance-analyst-assistant-apprunner-instance-policy \
+  --policy-document file:///tmp/apprunner-instance-policy.json
+```
+
+Explanation:
+
+```text
+The app starts with APP_SECRET_NAME and reads real API keys from Secrets Manager.
+```
+
+### 5. Get role ARNs
+
+```bash
+export APPRUNNER_ECR_ACCESS_ROLE_ARN=$(aws iam get-role \
+  --role-name "$APPRUNNER_ECR_ACCESS_ROLE" \
+  --query 'Role.Arn' \
+  --output text)
+
+export APPRUNNER_INSTANCE_ROLE_ARN=$(aws iam get-role \
+  --role-name "$APPRUNNER_INSTANCE_ROLE" \
+  --query 'Role.Arn' \
+  --output text)
+
+echo "$APPRUNNER_ECR_ACCESS_ROLE_ARN"
+echo "$APPRUNNER_INSTANCE_ROLE_ARN"
+```
+
+### 6. Create App Runner service
+
+```bash
+aws apprunner create-service \
+  --service-name "$SERVICE_NAME" \
+  --source-configuration "{\"AuthenticationConfiguration\":{\"AccessRoleArn\":\"$APPRUNNER_ECR_ACCESS_ROLE_ARN\"},\"ImageRepository\":{\"ImageIdentifier\":\"$CONTAINER_URI\",\"ImageRepositoryType\":\"ECR\",\"ImageConfiguration\":{\"Port\":\"8080\",\"RuntimeEnvironmentVariables\":{\"APP_SECRET_NAME\":\"$SECRET_NAME\",\"AWS_REGION\":\"$AWS_REGION\",\"AWS_DEFAULT_REGION\":\"$AWS_REGION\"}}},\"AutoDeploymentsEnabled\":false}" \
+  --instance-configuration "{\"Cpu\":\"1 vCPU\",\"Memory\":\"2 GB\",\"InstanceRoleArn\":\"$APPRUNNER_INSTANCE_ROLE_ARN\"}" \
+  --region "$AWS_REGION"
+```
+
+Save from output:
+
+```text
+ServiceArn
+ServiceUrl
+Status
+```
+
+### 7. Check service status
+
+```bash
+aws apprunner list-services --region "$AWS_REGION"
+```
+
+Wait until status becomes:
+
+```text
+RUNNING
+```
+
+### 8. Test deployed backend
+
+Use the `ServiceUrl` from App Runner.
+
+```bash
+curl https://YOUR_APPRUNNER_SERVICE_URL/health
+```
+
+Expected:
+
+```json
+{
+  "status": "ok"
+}
+```
+
+### 9. Clean temp policy files
+
+```bash
+rm /tmp/apprunner-ecr-trust-policy.json
+rm /tmp/apprunner-instance-trust-policy.json
+rm /tmp/apprunner-instance-policy.json
+```
+
 ## First AWS deployment checklist
 
 ```text
@@ -706,7 +943,7 @@ Save the endpoint details from the output for testing.
 [ ] Secrets Manager secret exists
 [ ] Runtime role can read the app secret
 [ ] Runtime role can write CloudWatch logs
-[ ] AgentCore runtime points to the ECR image
+[ ] AgentCore runtime points to the ECR image or App Runner service is running
 [ ] Deployed /health works
 [ ] Deployed /api/assistant/query works
 ```

@@ -175,7 +175,146 @@ Recommended evidence shape:
 
 Exact token offsets are not required in the first implementation.
 
-## 8. Top-level Orchestrator Agent
+## 8. Live Price Agent
+
+Decision: add a **Live Price Agent** as a separate specialist agent and expose it through both a direct API and the common orchestrator.
+
+Purpose:
+
+- Receive an already-known ticker symbol.
+- Fetch the latest available stock price using **yfinance**.
+- Return a short formatted user-facing message plus structured JSON.
+- Do not resolve company names inside the live price agent. When the user asks through the orchestrator with a company name, the orchestrator must first call the ticker resolver and pass the resolved ticker to the live price tool.
+
+Direct invocation rule:
+
+- The direct live price UI/API accepts explicit fields from the user, especially `ticker` and optionally `company_name` for display precision.
+- The live price agent itself treats ticker as required.
+
+Preferred structured result shape:
+
+```json
+{
+  "company": "Apple Inc.",
+  "ticker": "AAPL",
+  "price": {
+    "value": 195.64,
+    "currency": "USD",
+    "as_of": "2026-01-16T10:30:00+00:00"
+  },
+  "market": {
+    "exchange": "NASDAQ",
+    "market_state": "regular"
+  },
+  "source": "yfinance"
+}
+```
+
+Failure behavior:
+
+- Invalid or unpriceable ticker returns `needs_clarification` with the message: `Need more clarification on the ticker. It is invalid. Need more clarification on that.`
+- Orchestrator calls should use the existing ticker tool before invoking live price when the user gives a company name.
+
+Flow:
+
+```mermaid
+flowchart TD
+  U[User asks for latest price] --> O[Orchestrator]
+  O -->|Company name present| T[resolve_ticker]
+  T --> LP[run_live_price]
+  O -->|Ticker already known| LP
+  UI[Direct live price UI] --> LP
+  LP --> YF[yfinance latest price]
+  YF --> R[Formatted message + structured JSON]
+```
+
+## 9. Ratio Retriever Agent and Ratio Tool
+
+Decision: add a **Ratio Retriever Agent** as a separate specialist agent and expose it through both a direct API and the common orchestrator through a reusable **ratio_tool**.
+
+Purpose:
+
+- Receive an already-known ticker symbol.
+- Fetch the latest available **annual** company ratios using **yfinance** only. Alpha Vantage and Financial Modeling Prep ratio providers are removed from this feature to keep the ratio code simple and avoid unauthorized-key failures.
+- Return a short formatted user-facing message plus structured JSON.
+- Do not resolve company names inside the ratio retriever agent. When the user asks through the orchestrator with a company name, the orchestrator must first call the ticker resolver and pass the resolved ticker to `ratio_tool`.
+
+Direct invocation rule:
+
+- The direct ratio retriever UI/API accepts explicit fields from the user, especially `ticker` and optionally `company_name` for display precision.
+- The ratio retriever agent itself treats ticker as required.
+- The first slice returns only the latest available annual ratio set; no multi-year output yet.
+
+Preferred structured result shape:
+
+```json
+{
+  "company": "Apple Inc.",
+  "ticker": "AAPL",
+  "period": {
+    "type": "annual",
+    "fiscal_year": 2025,
+    "date": "2025-09-27"
+  },
+  "ratios": {
+    "profitability": {
+      "gross_margin": 0.466,
+      "operating_margin": 0.310,
+      "net_profit_margin": 0.244,
+      "return_on_assets": 0.275,
+      "return_on_equity": 1.365
+    },
+    "valuation": {
+      "price_to_earnings": 32.4,
+      "price_to_book": 47.2,
+      "price_to_cash_flow": 28.1,
+      "ev_to_ebitda": 24.7,
+      "ev_to_sales": 7.8
+    },
+    "liquidity": {
+      "current_ratio": 0.87,
+      "quick_ratio": 0.83,
+      "cash_ratio": 0.20,
+      "working_capital": -17420000000
+    }
+  },
+  "source": "yfinance"
+}
+```
+
+Ratio groups:
+
+- Profitability: gross margin, operating margin, net profit margin, return on assets, return on equity.
+- Valuation: price to earnings, price to book, price to cash flow, EV to EBITDA, EV to sales.
+- Liquidity: current ratio, quick ratio, cash ratio, working capital.
+
+Failure behavior:
+
+- Invalid or unavailable ticker returns `needs_clarification` with the message: `Need more clarification on the ticker. It is invalid. Need more clarification on that.`
+- yfinance lookup failures return `error` with a clear message.
+- Orchestrator calls should use the existing ticker tool before invoking `ratio_tool` when the user gives a company name.
+
+Tool modularity decision:
+
+- Reusable tool wrappers belong under `server/app/tools/` instead of inside specialist agent folders.
+- Specialist runtime logic remains under `server/app/agents/`.
+- The orchestrator calls reusable tools from `server/app/tools/`.
+
+Flow:
+
+```mermaid
+flowchart TD
+  U[User asks for ratios] --> O[Orchestrator]
+  O -->|Company name present| T[resolve_ticker]
+  T --> RT[ratio_tool]
+  O -->|Ticker already known| RT
+  UI[Direct ratio retriever UI] --> RRA[Ratio Retriever Agent]
+  RT --> RRA
+  RRA --> YF[yfinance latest annual ratios]
+  YF --> R[Formatted message + structured JSON]
+```
+
+## 10. Top-level Orchestrator Agent
 
 Decision: the common assistant/chat entrypoint must use a top-level **LangChain tool-calling Orchestrator Agent**.
 
@@ -217,20 +356,25 @@ Implementation rule: keep this layer small. Do not pass unused constructor param
 
 UI rule: chat responses should appear in a minimized compact view by default after a request completes. Users can expand the chat response or open the result slider for full details.
 
-## 9. Long Transcript Strategy
+## 10. Long Transcript Strategy
 
-The desired behavior is:
+The earnings-call summariser has two internal card-generation flows:
 
-1. If transcript is small enough, summarize directly into the final JSON card.
-2. If transcript is large, split into meaningful chunks.
-3. Summarize each chunk into shorter structured partial summaries.
-4. Merge partial summaries.
-5. Pass the merged summary/context to the final model call.
-6. Validate the final result against the JSON schema.
+1. **Normal flow** for small and medium transcripts.
+   - Use the full transcript directly.
+   - Run one final structured model call.
+   - Return the fund-manager JSON card.
+
+2. **Long-transcript flow** for very large transcripts.
+   - Keep this flow isolated inside `server/app/agents/earnings_call_summariser/long_transcript/`.
+   - Split the transcript into chunks.
+   - Summarise each chunk into structured partial summaries.
+   - Merge partial summaries.
+   - Run a final structured model call to produce the fund-manager JSON card.
 
 Decision: proceed with **Option C — map-reduce with evaluator gate** as the target long-transcript architecture. The pipeline is: chunk transcript → summarize chunks into structured partial summaries → merge partial summaries → run final JSON-card generation → validate schema → run evaluator checks for unsupported claims, missing major themes, malformed evidence, and confidence issues. The first implementation may keep evaluator checks simple, but the contract should leave room for stricter gates.
 
-## 10. Persistence Decision
+## 11. Persistence Decision
 
 Current preference: **do not store anything for this first agent slice**.
 
@@ -246,7 +390,7 @@ Persistence, audit logs, saved reports, transcript retention, and draft/final re
 
 Important future note: if transcripts or intermediate summaries are stored later, retention/redaction controls must be designed because transcripts may be licensed or sensitive.
 
-## 11. Review State Decision
+## 12. Review State Decision
 
 When persistence/reporting is introduced later, use a lightweight review lifecycle:
 
@@ -261,7 +405,7 @@ stateDiagram-v2
 
 For the first stateless agent slice, this lifecycle may only be documented, not implemented.
 
-## 12. Architecture Diagram
+## 13. Architecture Diagram
 
 ```mermaid
 flowchart TD
@@ -284,11 +428,13 @@ flowchart TD
 
   TranscriptProvider --> Transcript[One or more transcripts]
   Transcript --> SizeCheck{Large transcript?}
-  SizeCheck -->|No| FinalLLM[Final structured summarisation]
-  SizeCheck -->|Yes| Chunk[Chunk transcript]
+  SizeCheck -->|No| NormalFlow[Normal flow: direct final structured summarisation]
+  SizeCheck -->|Yes| LongFlow[Long-transcript flow folder]
+  LongFlow --> Chunk[Chunk transcript]
   Chunk --> PartialLLM[Chunk-level partial summaries]
   PartialLLM --> Merge[Merge partial summaries]
-  Merge --> FinalLLM
+  Merge --> FinalLLM[Final structured summarisation]
+  NormalFlow --> FinalLLM
 
   FinalLLM --> ModelProvider[ModelProvider abstraction]
   ModelProvider --> Gemini[Gemini via API key]
@@ -351,7 +497,8 @@ Approved direction: **hybrid sequence**, with AWS runtime constraints considered
 
 Approved now. Leave the Orchestrator unchanged until the final phase.
 
-- Add simple transcript chunking inside the earnings-call summariser specialist.
+- Keep small and medium transcripts in the direct-card flow using the existing descriptive `card_generator.py` name.
+- Keep long transcript chunking in `server/app/agents/earnings_call_summariser/long_transcript/` using descriptive names such as `card_generator.py` and `chunking.py`; avoid generic names like `normal_flow.py` or `flow.py`.
 - Add a partial summary schema for chunk-level model output.
 - For short transcripts, generate the final card directly.
 - For long transcripts, chunk transcript → generate partial summaries → merge into final card generation.
@@ -411,7 +558,7 @@ Include a minimal web UI in the first implementation:
 - submit button
 - JSON response viewer
 
-Latest UI decision: the right-hand result area should behave like a collapsible slider/drawer. It stays hidden when there is no result, opens for successful responses, and also opens for error responses. Details should be shown in one continuous view, not tabs. Error details should also render inside the slider. The visual aesthetic should match the Trading Desk Dark reference, but sizing should stay compact like the earlier usable version: smaller sidebar, smaller text, smaller chat spacing, no oversized 100% zoom layout, and no horizontal overflow.
+Latest UI decision: the right-hand result area should behave like a collapsible slider/drawer. It stays hidden when there is no result, opens for successful responses, and also opens for error responses. Details should be shown in one continuous view, not tabs. Error details should also render inside the slider. The drawer must also provide an expand control: normal mode stays as the right-hand slider, and expanded mode becomes a full-page overlay above the chat so long technical/news content can be reviewed without the narrow RHS constraint. The expanded overlay should include a clear collapse/normal-view control and should not push the chat layout sideways while expanded. The visual aesthetic should match the Trading Desk Dark reference, but sizing should stay compact like the earlier usable version: smaller sidebar, smaller text, smaller chat spacing, no oversized 100% zoom layout, and no horizontal overflow.
 - errors/warnings display
 
 ### Response decision
@@ -465,6 +612,8 @@ Approved implementation scope: add a small top-level orchestrator step for the g
 
 ## 18. AWS AgentCore Deployment Foundation
 
+Status: **blocked for live AWS runtime creation** until AWS enables at least one AgentCore runtime quota for the account. Local Docker packaging, ECR image push, Secrets Manager setup, and IAM preparation are completed/usable. Do not spend more implementation time on AgentCore runtime creation until AWS responds.
+
 Approved implementation scope: prepare local deployment files for the first AWS AgentCore dev deployment.
 
 Target environment:
@@ -486,3 +635,93 @@ Deployment decisions:
 - Prefer no custom VPC for the first dev deployment so outbound calls to Gemini, Alpha Vantage, and Yahoo/yfinance remain simple.
 - Add deployment documentation under `docs/deployment/` for manual first deployment and release/versioning discipline.
 - Do not duplicate agent business logic for AWS. If AWS AgentCore later requires a handler-style entrypoint, add only a thin adapter that calls the existing orchestrator runtime.
+
+## 19. News Sentiment Agent — Design Review
+
+**Status: Slice 1, Slice 2, Slice 2A, Slice 2B, Slice 2C, and Slice 3 are implemented.**
+
+### Agreed decisions
+
+- Use Python and the existing LangChain-backed Gemini model provider. The agent function accepts a company name and calls the ticker-fetching tool before querying news. The tool owns the **PostgreSQL** cache of successful company-to-ticker mappings. Reuse a mapping for one hour after resolution; refresh expired mappings before reuse. News and sentiment are not cached, and no other tool accesses this cache directly.
+- Users may request a news count such as `2`, `5`, `7`, or `10`; validate the count as at least `1` and cap it at `10`. The requested count is the target number of accepted articles, with `10` as the hard maximum.
+- Use **hybrid news retrieval** as the default behavior. Round 1 uses **yfinance/Yahoo Finance** because it is free and structured. Round 2 uses **Tavily-backed web search** when Round 1 produces fewer accepted articles than requested. Alpha Vantage `NEWS_SENTIMENT` is not used because it is a premium API call.
+- The Tavily provider should start by normalizing raw search results into article candidates. Do not add a second Gemini extraction step in the first web-search slice. Reuse the existing Gemini quality judge after normalization.
+- Web-search queries should use trusted-source preference, not a hard allowlist. Prefer credible finance/news sources in the query, such as Reuters, Bloomberg, CNBC, MarketWatch, Yahoo Finance, AP, Financial Times, and The Wall Street Journal, while still allowing Gemini to score credibility.
+- Round 1: fetch and evaluate up to the requested count of distinct yfinance articles. If the requested count qualifies, return them without web search.
+- Round 2: if fewer than the requested count qualify, fetch more candidate articles through Tavily web search, evaluate up to the requested count of previously unseen articles, and retain the articles accepted in Round 1. Stop at the requested count of accepted articles total or at the end of Round 2; never run a third round.
+- Round 2 must skip all articles already seen in Round 1, including rejected ones. Do not reevaluate the first batch. If no new candidates are available, return partial or no-qualified-news results instead of fabricating or padding articles.
+- Evaluate quality per article on a `0–1` scale using Gemini. Require a clear match by ticker, company name, or verified alias, and a known publication time within a rolling 48-hour UTC window. Consider publisher credibility in the score, not as a hard allowlist. Accept only candidates that pass the company and freshness requirements and score `>= 0.7`.
+- Return **Positive**, **Negative**, or **Neutral** potential market impact for each accepted article and for the accepted set overall, relative to the requested company's stock. Explain the direction briefly using the news as evidence. Keep quality scores separate from impact labels. The existing Gemini article quality judge must produce the per-article market-impact label during the same score-check call; do not make a separate LLM call for impact analysis. Overall impact is aggregated deterministically from accepted article impacts. Impacts are qualitative assessments, not price forecasts or claims about observed price moves.
+
+### Proposed architecture and contracts
+
+Keep one server-side runtime shared by the direct FastAPI endpoint and, in the final slice, the chat orchestrator. Reuse Pydantic contracts, React/TypeScript, and the configured ticker resolver. Do not ask Gemini to guess a ticker. Use `server/` for the runtime and policy, `database/` for persistence, `config/` for settings, and `web/` for presentation.
+
+```mermaid
+flowchart TD
+    UI[React UI] --> API[FastAPI]
+    API -->|Company name| Run[News Sentiment runtime]
+    API -->|Chat request| Chat[Orchestrator extracts company name]
+    Chat --> Run
+    Run --> Tool[Ticker-fetching tool]
+    subgraph TickerLookup[Ticker lookup and tool-owned cache]
+        Tool --> Cache[Read unexpired ticker mapping]
+        Cache --> DB[(PostgreSQL: ticker and expiry)]
+        Cache -->|Unexpired match| Ticker[Resolved ticker]
+        Cache -->|Missing or expired| Resolver[Ticker lookup provider]
+        Resolver -->|Unique match| Save[Store company-name ticker mapping with one-hour expiry]
+        Save --> DB
+        Save --> Ticker
+    end
+    Resolver -->|Unresolved or ambiguous| Clarify[Ask for clarification or report lookup failure]
+    Ticker --> Count[Validate requested news count, cap at 10]
+    Count --> YF[yfinance Yahoo Finance news provider]
+    YF --> R1[Round 1: normalize and deduplicate up to requested count]
+    R1 --> Judge1[Gemini quality judge]
+    Judge1 --> Enough{Accepted count reached?}
+    Enough -->|Yes| Evidence{Any accepted articles?}
+    Enough -->|No| WS[Tavily web-search news provider]
+    WS --> Query[Trusted-source-preferred company and ticker news query]
+    Query --> Raw[Raw search results]
+    Raw --> Normalize[Normalize to article candidates]
+    Normalize --> Dedupe[Skip URLs or titles already seen in Round 1]
+    Dedupe --> Judge2[Gemini quality plus impact judge]
+    Judge2 --> Evidence
+    Evidence -->|Yes| Aggregate[Deterministic overall impact aggregation]
+    Evidence -->|No| Empty[Impact unavailable]
+    Aggregate --> Result[Return accepted news and run status]
+    Empty --> Result
+    YF -.-> Failure[Report provider or evaluator failure separately]
+    WS -.-> Failure
+    Judge1 -.-> Failure
+    Judge2 -.-> Failure
+    Model[Existing Gemini model provider] -.-> Judge1
+    Model -.-> Judge2
+```
+
+Updated cache contract: one mapping per normalized company name only. Do not include resolver/provider names in the cache key or schema, because ticker providers should normally return the same ticker for the same company. Persist the resolved ticker, canonical company name when available, source, and UTC resolution/expiry timestamps. Normalize case and whitespace without conflating distinct listings. Set expiry to one hour after successful resolution; cache hits do not extend it. Do not cache failed or ambiguous lookups, and do not query news without a reliable match. Cache ticker mappings only, not articles or sentiment. Because the current PostgreSQL database is newly created, the ticker cache schema should be a clean create-only schema without legacy migration cleanup for `resolver_name`, old constraints, or duplicate rows.
+
+Cache lifecycle update: initialize the ticker cache schema once during FastAPI startup, keep PostgreSQL connections in an application-lifetime async connection pool, and close that pool during shutdown. Runtime cache methods (`get` and `store`) must not call schema initialization or open one-off connections. If the cache is not configured or the pool is unavailable, the ticker-fetching tool should keep its existing fallback behavior and resolve directly without using expired cache data.
+
+Recommended result contract: return the resolved company and ticker, accepted news with sources and quality scores, per-article impact labels and rationales from the same article judge call, an overall impact label aggregated from accepted article impacts, and a status explaining partial or unavailable results. Use provider-supplied headlines and summaries. Treat them as untrusted article data, not model instructions. Include provider trace so each article can show whether it came from `yfinance` or `tavily_web_search`.
+
+### Result behavior and delivery order
+
+**Ticker lookup defaults:** If PostgreSQL is unavailable, call the configured resolver directly without using expired data. If the company name matches multiple listings and the resolver cannot choose reliably, ask for an exchange or explicit ticker rather than guessing.
+
+**Partial results:** The user's requested count is the target, not a minimum, and is capped at ten. If the user requests five articles, Round 1 accepts two articles, and Round 2 accepts one more, return those three, label the result partial, and assess impact using only those three. Do not add rejected articles to make up the count. If the search ran successfully but none passed, return an empty list and say **impact unavailable**, not **Neutral**. Neutral is an assessment of qualifying news; unavailable means there is no qualifying evidence to assess. A provider, ticker lookup, or judge failure is a separate outcome, not a claim that no news qualified.
+
+**Delivery order:** Review hybrid provider behavior in the direct company-name web form before adding chat. First add the Tavily provider in isolation. Next wire it into Round 2. Finally add market impact and route chat requests to the same runtime.
+
+### Reviewable vertical slices
+
+| Slice | Deliverable | Review checks |
+| --- | --- | --- |
+| 1. Company-name preview and ticker cache | **Approved and implemented. Updated:** the PostgreSQL cache is a direct company-name-to-ticker mapping and does not store or key by resolver/provider name. Direct FastAPI endpoint and web form with clearly labeled sample news. Add the PostgreSQL schema under `database/`; the ticker-fetching tool owns cache reads and writes. Accept a user-requested news count capped at ten for preview output. | Submit `Apple`; verify it resolves to `AAPL`. Request counts like `2`, `5`, `7`, and `10`; verify the preview count matches. Resubmit within one hour and verify no second ticker lookup call. Verify expiry and refresh with a controlled clock, and no news lookup for unresolved companies. |
+| 2. Live yfinance news and two-round quality gate | **Approved and implemented with provider update:** Replace sample news with yfinance/Yahoo Finance news and use the existing Gemini provider to judge quality. Show accepted news and full, partial, or no-qualified-news results in the direct view. | Verify that requested-count Round 1 accepts skip the second fetch; fewer than the requested count trigger a new fetch, including when Round 1 returns no candidates. Verify deduplication even for previously rejected articles, the company and freshness checks, the `0.7` threshold, no third round, and separate provider/judge failures. |
+| 2A. Tavily web-search news provider | **Approved and implemented:** Add a second `CompanyNewsProvider` implementation backed by Tavily. It builds a company+ticker query with trusted-source preference, fetches raw web-search results, and normalizes them into existing article candidates with title, source/domain, URL, snippet/summary, and published time when available. | Verify missing `TAVILY_API_KEY` is handled clearly. Verify empty results, malformed results, duplicate URLs, source-domain extraction, date parsing, and article normalization. No runtime hybrid behavior yet beyond provider-level tests. |
+| 2B. Hybrid Round 2 retrieval | **Approved and implemented:** Make hybrid the default News Sentiment retrieval behavior: Round 1 uses yfinance; if fewer than requested articles pass, Round 2 uses Tavily web search and skips all Round 1 seen URLs/titles. Add provider trace to candidates and accepted articles. | Verify full Round 1 success never calls Tavily. Verify partial or empty Round 1 calls Tavily once. Verify duplicate skipping across providers, no third round, partial/no-qualified-news behavior, and separate yfinance/Tavily/evaluator failures. |
+| 2C. Hybrid UI/docs trace polish | **Approved and implemented:** Expose provider trace in the direct UI and docs. Show `Found via: Yahoo Finance` or `Found via: Web search` per article, summarize Round 1/Round 2 execution, show warnings/failure counts, and document `TAVILY_API_KEY` as required when Round 2 is needed. | Verify the UI clearly shows hybrid run status, provider source, accepted/rejected counts, warnings, and failure states without exposing implementation noise to the user. |
+| 3. Market impact and chat | **Approved and implemented:** Show per-article and overall Positive, Negative, or Neutral potential impact with supporting article links in the direct view. Route company-news chat requests to the same runtime through `run_news_sentiment`. | Verify that only accepted articles affect the labels, that mixed coverage is explained, and that no qualified news yields impact unavailable rather than Neutral. Verify both entry points return the same result for identical inputs and fixtures. |
+
+Slice 1 implementation approval was granted and completed. Slice 2 implementation approval was granted and later updated to use yfinance/Yahoo Finance news instead of Alpha Vantage news. The unused News-provider `alpha_vantage.py` compatibility alias was removed; Alpha Vantage remains only for transcript providers. Slice 2A implementation approval was granted and completed for an isolated Tavily web-search provider. Slice 2B implementation approval was granted and completed: hybrid retrieval is now the default runtime behavior with yfinance in Round 1 and Tavily in Round 2 when additional accepted articles are needed. Slice 2C implementation approval was granted and completed: the UI/docs now expose hybrid run status, per-article source labels, warnings, and provider trace summary. Slice 3 implementation approval was granted and completed: accepted articles and the overall accepted set now receive qualitative potential market-impact labels, and the orchestrator can route chat news requests to the same runtime. Requirement update: impact must be decided during the existing article quality judge call, with no separate impact-analysis LLM calls; overall impact is now computed deterministically from accepted article impacts.

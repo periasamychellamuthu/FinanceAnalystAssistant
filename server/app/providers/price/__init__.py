@@ -1,0 +1,1 @@
+"""Latest stock price providers."""

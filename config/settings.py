@@ -58,6 +58,8 @@ class Settings:
     transcript_provider: str = "alpha_vantage"
     ticker_provider: str = "yfinance"
     period_provider: str = "yfinance"
+    price_provider: str = "yfinance"
+    ratio_provider: str = "yfinance"
     gemini_api_key: str | None = None
     gemini_model_id: str = "gemini-1.5-flash"
     groq_api_key: str | None = None
@@ -66,6 +68,10 @@ class Settings:
     financial_modeling_prep_api_key: str | None = None
     alpha_vantage_api_key: str | None = None
     tavily_api_key: str | None = None
+    database_url: str | None = None
+    ticker_lookup_cache_ttl_seconds: int = 3600
+    ticker_lookup_cache_pool_min_size: int = 1
+    ticker_lookup_cache_pool_max_size: int = 5
     langsmith_tracing: bool = False
     langsmith_project: str | None = None
     langsmith_api_key: str | None = None
@@ -95,6 +101,8 @@ def load_settings() -> Settings:
         transcript_provider=os.getenv("TRANSCRIPT_PROVIDER", "alpha_vantage").strip().lower(),
         ticker_provider=os.getenv("TICKER_PROVIDER", "yfinance").strip().lower(),
         period_provider=os.getenv("PERIOD_PROVIDER", "yfinance").strip().lower(),
+        price_provider=os.getenv("PRICE_PROVIDER", "yfinance").strip().lower(),
+        ratio_provider=os.getenv("RATIO_PROVIDER", "yfinance").strip().lower(),
         gemini_api_key=os.getenv("GEMINI_API_KEY"),
         gemini_model_id=os.getenv("GEMINI_MODEL_ID", "gemini-1.5-flash"),
         groq_api_key=os.getenv("GROQ_API_KEY"),
@@ -106,6 +114,10 @@ def load_settings() -> Settings:
         financial_modeling_prep_api_key=os.getenv("FINANCIAL_MODELING_PREP_API_KEY"),
         alpha_vantage_api_key=os.getenv("ALPHA_VANTAGE_API_KEY"),
         tavily_api_key=os.getenv("TAVILY_API_KEY"),
+        database_url=os.getenv("DATABASE_URL"),
+        ticker_lookup_cache_ttl_seconds=int(os.getenv("TICKER_LOOKUP_CACHE_TTL_SECONDS", "3600")),
+        ticker_lookup_cache_pool_min_size=int(os.getenv("TICKER_LOOKUP_CACHE_POOL_MIN_SIZE", "1")),
+        ticker_lookup_cache_pool_max_size=int(os.getenv("TICKER_LOOKUP_CACHE_POOL_MAX_SIZE", "5")),
         langsmith_tracing=os.getenv("LANGSMITH_TRACING", "false").strip().lower()
         in {"1", "true", "yes", "on"},
         langsmith_project=os.getenv("LANGSMITH_PROJECT"),

@@ -1,2 +1,4 @@
 PYTHONPATH=. uv run --project server uvicorn app.main:app --app-dir server --reload --port 5101
 cd web && npm install && npm run dev
+
+Tracing done in flow. But once we go to observability and evals , Tracing is not needed.

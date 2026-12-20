@@ -6,7 +6,10 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from app.agents.earnings_call_summariser.schemas import EarningsCallSummariserResponse, PeriodRequest, ProviderTraceItem
+from app.agents.earnings_call_summariser.schemas import EarningsCallSummariserResponse, ProviderTraceItem
+from app.agents.live_price.schemas import LivePriceResponse
+from app.agents.news_sentiment.schemas import NewsSentimentResponse
+from app.agents.ratio_retriever.schemas import RatioRetrieverResponse
 
 
 class AssistantQueryRequest(BaseModel):
@@ -18,22 +21,8 @@ class AssistantQueryResponse(BaseModel):
     message: str | None = None
     follow_up_question: str | None = None
     earnings_call_response: EarningsCallSummariserResponse | None = None
+    live_price_response: LivePriceResponse | None = None
+    ratio_retriever_response: RatioRetrieverResponse | None = None
+    news_sentiment_response: NewsSentimentResponse | None = None
     warnings: list[str] = Field(default_factory=list)
     provider_trace: list[ProviderTraceItem] = Field(default_factory=list)
-
-
-class ResolveTickerToolInput(BaseModel):
-    company_name: str = Field(min_length=1)
-
-
-class ResolveEarningsCallPeriodToolInput(BaseModel):
-    ticker: str = Field(min_length=1, max_length=16)
-    company_name: str | None = Field(default=None, min_length=1)
-    period: PeriodRequest
-
-
-class RunEarningsCallSummariserToolInput(BaseModel):
-    query: str | None = Field(default=None, min_length=1)
-    company_name: str | None = Field(default=None, min_length=1)
-    ticker: str = Field(min_length=1, max_length=16)
-    period: PeriodRequest

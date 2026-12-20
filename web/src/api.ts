@@ -24,6 +24,21 @@ export interface AssistantQueryPayload {
   query: string;
 }
 
+export interface LivePricePayload {
+  ticker: string;
+  company_name?: string;
+}
+
+export interface RatioRetrieverPayload {
+  ticker: string;
+  company_name?: string;
+}
+
+export interface NewsSentimentPayload {
+  company_name: string;
+  news_count?: number;
+}
+
 export async function fetchHealth(): Promise<unknown> {
   const response = await fetch(`${API_BASE_URL}/health`);
   if (!response.ok) {
@@ -54,5 +69,17 @@ export async function summariseEarningsCall(
 
 export async function queryAssistant(payload: AssistantQueryPayload): Promise<unknown> {
   return postJson('/api/assistant/query', payload);
+}
+
+export async function fetchLivePrice(payload: LivePricePayload): Promise<unknown> {
+  return postJson('/api/agents/live-price', payload);
+}
+
+export async function fetchRatios(payload: RatioRetrieverPayload): Promise<unknown> {
+  return postJson('/api/agents/ratio-retriever', payload);
+}
+
+export async function fetchNewsSentiment(payload: NewsSentimentPayload): Promise<unknown> {
+  return postJson('/api/agents/news-sentiment', payload);
 }
 

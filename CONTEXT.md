@@ -57,3 +57,35 @@ A generated report/card state indicating the result is not yet marked as final b
 ## Final
 
 A report/card state indicating an analyst has accepted it as the final version for use.
+
+## Live Price Agent
+
+A specialized agent that receives an already-known ticker and returns the latest available stock price as a structured result and short user-facing message. It does not resolve company names itself.
+
+## Latest Stock Price
+
+The most recent price returned by a market data provider for a ticker, including price value, currency, timestamp, market/exchange context when available, and source.
+
+## Ratio Retriever Agent
+
+A specialized agent that receives an already-known ticker and returns the latest available annual profitability, valuation, and liquidity ratios as a structured result and short user-facing message. It does not resolve company names itself.
+
+## Ratio Tool
+
+A reusable tool that calls the Ratio Retriever Agent for a known ticker. The Orchestrator Agent may use it after resolving a company name to a ticker.
+
+## Financial Ratio
+
+A calculated company metric used to evaluate profitability, valuation, or liquidity. In this product, ratio results are grouped into profitability, valuation, and liquidity sections.
+
+## News Sentiment Agent
+
+A specialized agent that finds recent news for a requested company, evaluates whether each article qualifies, and describes potential market impact for the company's stock.
+
+## News Quality Score
+
+A score from 0 to 1 for an article's relevance, credibility, and recency. It determines whether a qualifying article can be accepted; it does not indicate whether the news is positive or negative.
+
+## Market Impact
+
+The qualitative direction of the potential effect of a news article or set of accepted articles on the requested company's stock: Positive, Negative, or Neutral. It describes what the news may imply, not a price forecast or an observed price change.

@@ -12,6 +12,7 @@ WORKDIR /app/server
 RUN pip install --no-cache-dir uv
 
 COPY server/pyproject.toml server/uv.lock ./
+ENV UV_HTTP_TIMEOUT=600
 RUN uv sync --frozen --no-dev
 
 COPY server/app ./app

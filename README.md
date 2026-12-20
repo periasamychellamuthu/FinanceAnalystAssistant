@@ -54,7 +54,7 @@ Copy the example environment file:
 cp .env.example .env
 ```
 
-Gemini and Alpha Vantage keys are required for the real provider flow. FMP is still used for ticker lookup. Keep secrets out of git.
+Gemini is required for the real model flow. Alpha Vantage is still required for earnings-call transcripts. News Sentiment uses hybrid retrieval: Round 1 uses yfinance/Yahoo Finance without an API key, and Round 2 uses Tavily web search when Round 1 does not produce enough accepted articles. Set `TAVILY_API_KEY` for partial/empty Round 1 cases. Keep secrets out of git.
 
 Relevant variables:
 
@@ -67,6 +67,10 @@ API_CORS_ORIGINS=http://localhost:5173
 # Active provider keywords
 MODEL_PROVIDER=gemini
 TRANSCRIPT_PROVIDER=alpha_vantage
+TICKER_PROVIDER=yfinance
+PERIOD_PROVIDER=yfinance
+PRICE_PROVIDER=yfinance
+RATIO_PROVIDER=yfinance
 
 # Gemini model provider
 GEMINI_API_KEY=your-gemini-api-key
@@ -77,11 +81,13 @@ GROQ_API_KEY=your-groq-api-key
 GROQ_MODEL_ID=openai/gpt-oss-120b
 GROQ_OPENAI_BASE_URL=https://api.groq.com/openai/v1
 
-# Financial/transcript data providers
+# Financial/transcript/ratio/news data providers
+# Alpha Vantage is for transcripts only; News Sentiment news uses yfinance/Yahoo Finance.
 ALPHA_VANTAGE_API_KEY=your-alpha-vantage-api-key
 FINANCIAL_MODELING_PREP_API_KEY=your-fmp-api-key
 
-# Search/research tooling, reserved for later agent tools
+# Search/research tooling
+# Required for News Sentiment Round 2 when yfinance/Yahoo Finance returns fewer accepted articles than requested.
 TAVILY_API_KEY=your-tavily-api-key
 
 # LangSmith tracing, reserved for LangChain observability
@@ -96,9 +102,12 @@ HF_TOKEN=your-huggingface-token
 Provider keyword rules:
 
 - `MODEL_PROVIDER=gemini` means Gemini is the active model provider.
+- `DATABASE_URL` is used only by the ticker-fetching tool cache for the News Sentiment Agent; the cache stores successful company-to-ticker mappings for one hour by default, initializes its schema at application startup, and uses a small async PostgreSQL connection pool for runtime reads/writes.
 - `TRANSCRIPT_PROVIDER=alpha_vantage` means Alpha Vantage is the active transcript provider.
-- Use lowercase provider IDs such as `gemini`, `alpha_vantage`, and `fmp`.
-- Do not write `FMB`; the old provider abbreviation is `fmp` for Financial Modeling Prep, but Alpha Vantage is active now.
+- News Sentiment runtime uses hybrid retrieval: Round 1 uses yfinance/Yahoo Finance, and Round 2 uses Tavily web search when fewer than the requested articles pass the quality gate. It does not require an Alpha Vantage news API call. `TAVILY_API_KEY` is required whenever Round 2 web search is needed. The same Gemini judge call scores article quality and assigns per-article Positive/Negative/Neutral potential market impact; overall impact is aggregated from accepted article impacts. The UI shows the hybrid run trace, accepted/rejected counts, warnings, and `Found via: Yahoo Finance` or `Found via: Web search`.
+- `RATIO_PROVIDER=yfinance` means ratio retrieval uses yfinance only.
+- Use lowercase provider IDs such as `gemini`, `alpha_vantage`, `yfinance`, and `fmp`.
+- Do not write `FMB`; the old provider abbreviation is `fmp` for Financial Modeling Prep, but yfinance is active for ratios now.
 
 ### 3. Install backend dependencies
 

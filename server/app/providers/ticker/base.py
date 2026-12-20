@@ -11,6 +11,9 @@ class TickerResolution:
     ticker: str
     company_name: str | None = None
     source: str = "unknown"
+    cached: bool = False
+    cache_status: str | None = None
+    cache_expires_at: str | None = None
 
 
 class TickerResolverError(RuntimeError):
