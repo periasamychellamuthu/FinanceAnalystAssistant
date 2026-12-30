@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from dataclasses import asdict
 
+from utils.errors import AppError
 from utils.ids import new_request_id
 from app.agents.earnings_call_summariser.schemas import ProviderTraceItem
 from app.providers.price.base import LatestStockPriceProvider, LatestStockPriceProviderError
 from app.providers.price.factory import get_latest_stock_price_provider
 
-from .schemas import LivePriceMarket, LivePriceRequest, LivePriceResponse, LivePriceResult, LivePriceValue
+from .schemas import LivePriceMarket, LivePriceRequest, LivePriceResult, LivePriceResponse, LivePriceValue
 
+AGENT = "live_price"
 INVALID_TICKER_MESSAGE = "Need more clarification on the ticker. It is invalid. Need more clarification on that."
 
 
@@ -37,24 +40,10 @@ class LivePriceAgentRuntime(LivePriceRuntime):
         except LatestStockPriceProviderError as exc:
             message = str(exc) or INVALID_TICKER_MESSAGE
             if "ticker" in message.lower() or "invalid" in message.lower():
-                message = INVALID_TICKER_MESSAGE
-                status = "needs_clarification"
-            else:
-                status = "error"
-            return LivePriceResponse(
-                request_id=request_id,
-                status=status,
-                message=message,
-                warnings=[message],
-                provider_trace=[
-                    ProviderTraceItem(
-                        provider=provider.name,
-                        action="get_latest_stock_price",
-                        status="error",
-                        detail=message,
-                    )
-                ],
-            )
+                error = AppError("invalid_ticker", INVALID_TICKER_MESSAGE)
+                return LivePriceResponse.failed(request_id, AGENT, error, status="needs_input")
+            error = AppError("provider_error", message, retryable=True)
+            return LivePriceResponse.failed(request_id, AGENT, error)
 
         result = LivePriceResult(
             company=latest.company_name,
@@ -69,13 +58,6 @@ class LivePriceAgentRuntime(LivePriceRuntime):
                 market_state=latest.market_state,
             ),
             source=latest.source,
-        )
-        message = _format_message(result)
-        return LivePriceResponse(
-            request_id=request_id,
-            status="success",
-            message=message,
-            result=result,
             provider_trace=[
                 ProviderTraceItem(
                     provider=provider.name,
@@ -85,6 +67,8 @@ class LivePriceAgentRuntime(LivePriceRuntime):
                 )
             ],
         )
+        message = _format_message(result)
+        return LivePriceResponse.ok(request_id, AGENT, message, result)
 
 
 def _format_message(result: LivePriceResult) -> str:

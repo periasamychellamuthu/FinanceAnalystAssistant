@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
+from utils.errors import AppError
 from utils.ids import new_request_id
 from app.providers.model.base import ModelProvider, ModelProviderError
 from app.providers.model.factory import get_model_provider
@@ -20,14 +21,15 @@ from .chunking import chunk_transcript, should_chunk_transcript
 from .evaluator import evaluate_card
 from .schemas import (
     EarningsCallSummariserRequest,
-    EarningsCallSummariserResponse,
     FundManagerCard,
     PartialTranscriptSummary,
     ProviderTraceItem,
+    EarningsCallSummariserResponse,
 )
 from .transcripts import fetch_transcripts
 
 
+AGENT = "earnings_call_summariser"
 PROMPT_PATH = Path(__file__).resolve().parent / "card_generator.md"
 CHUNK_PROMPT_PATH = Path(__file__).resolve().parent / "chunk_summary.md"
 MERGE_PROMPT_PATH = Path(__file__).resolve().parent / "card_from_partial_summaries.md"
@@ -69,25 +71,27 @@ class EarningsCallSummariserAgentRuntime(EarningsCallSummariserRuntime):
             # Convert valid input into the one internal shape used by this specialist runtime.
             normalized = await normalize_request(request, self.period_resolver)
         except RequestNormalizationError as exc:
-            return EarningsCallSummariserResponse(
-                request_id=request_id,
-                status="error",
-                warnings=[str(exc)],
-                provider_trace=[
-                    ProviderTraceItem(
-                        provider="earnings_call_summariser",
-                        action="normalize_request",
-                        status="error",
-                        detail=str(exc),
-                    )
-                ],
+            error = AppError("invalid_request", str(exc))
+            return EarningsCallSummariserResponse.failed(
+                request_id, AGENT, error, status="needs_input",
+                data=None,
             )
 
         transcript_provider = self.transcript_provider or get_transcript_provider()
-        records, missing, transcript_trace, warnings = await fetch_transcripts(
-            normalized.transcript_targets,
-            transcript_provider,
-        )
+        # Use the provided transcript_provider in tests, otherwise get the default
+        if self.transcript_provider is not None:
+            # Test mode - use the provided provider
+            records, missing, transcript_trace, warnings = await fetch_transcripts(
+                normalized.transcript_targets,
+                transcript_provider,
+            )
+        else:
+            # Production mode - get default provider
+            transcript_provider = get_transcript_provider()
+            records, missing, transcript_trace, warnings = await fetch_transcripts(
+                normalized.transcript_targets,
+                transcript_provider,
+            )
 
         cards = []
         model_trace: list[ProviderTraceItem] = []
@@ -118,14 +122,18 @@ class EarningsCallSummariserAgentRuntime(EarningsCallSummariserRuntime):
         if missing:
             warnings.append("Some requested transcripts were not available from the configured provider.")
 
-        return EarningsCallSummariserResponse(
-            request_id=request_id,
-            status=status,
+        # Build data container for the envelope
+        from .schemas import EarningsCallSummariserData, FundManagerCard as Card
+        data = EarningsCallSummariserData(
             normalized_request=normalized,
             cards=cards,
             missing_transcripts=missing,
-            warnings=warnings,
             provider_trace=[*transcript_trace, *model_trace],
+        )
+        
+        return EarningsCallSummariserResponse.ok(
+            request_id, AGENT, _format_message(cards, missing), data,
+            warnings=warnings if warnings else None
         )
 
 
@@ -188,6 +196,14 @@ async def _generate_card(
         )
     )
     return card, trace
+
+
+def _format_message(cards: list[FundManagerCard], missing: list) -> str:
+    if cards and missing:
+        return f"Generated {len(cards)} transcript card(s) with {len(missing)} unavailable."
+    if cards:
+        return f"Generated {len(cards)} transcript card(s)."
+    return "No transcript cards were generated."
 
 
 def _card_generation_prompt(transcript: TranscriptRecord) -> str:

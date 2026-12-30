@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Literal
+from typing import Literal, TypeVar
 
 from pydantic import BaseModel, Field, model_validator
+
+from utils.errors import AgentEnvelope
+
+
+T = TypeVar("T", bound=BaseModel)
 
 
 class PeriodType(str, Enum):
@@ -163,11 +168,15 @@ class ProviderTraceItem(BaseModel):
     detail: str | None = None
 
 
-class EarningsCallSummariserResponse(BaseModel):
-    request_id: str
-    status: Literal["success", "partial_success", "error"]
+class EarningsCallSummariserData(BaseModel):
+    """Data container for earnings call summariser responses."""
     normalized_request: CanonicalEarningsCallRequest | None = None
     cards: list[FundManagerCard] = Field(default_factory=list)
     missing_transcripts: list[MissingTranscript] = Field(default_factory=list)
-    warnings: list[str] = Field(default_factory=list)
     provider_trace: list[ProviderTraceItem] = Field(default_factory=list)
+
+
+EarningsCallSummariserResponse = AgentEnvelope[EarningsCallSummariserData]
+
+# Rebuild models to resolve forward references
+CanonicalEarningsCallRequest.model_rebuild()

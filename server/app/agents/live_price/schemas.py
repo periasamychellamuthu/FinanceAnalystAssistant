@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import TypeVar
 
 from pydantic import BaseModel, Field, field_validator
 
+from utils.errors import AgentEnvelope
+
 from app.agents.earnings_call_summariser.schemas import ProviderTraceItem
+
+
+T = TypeVar("T", bound=BaseModel)
 
 
 class LivePriceRequest(BaseModel):
@@ -36,12 +41,7 @@ class LivePriceResult(BaseModel):
     price: LivePriceValue
     market: LivePriceMarket
     source: str
-
-
-class LivePriceResponse(BaseModel):
-    request_id: str
-    status: Literal["success", "needs_clarification", "error"]
-    message: str
-    result: LivePriceResult | None = None
-    warnings: list[str] = Field(default_factory=list)
     provider_trace: list[ProviderTraceItem] = Field(default_factory=list)
+
+
+LivePriceResponse = AgentEnvelope[LivePriceResult]

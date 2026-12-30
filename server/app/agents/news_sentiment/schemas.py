@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Literal, TypeVar
 
 from pydantic import BaseModel, Field, field_validator
 
+from utils.errors import AgentEnvelope
+
 from app.agents.earnings_call_summariser.schemas import ProviderTraceItem
+
+
+T = TypeVar("T", bound=BaseModel)
 
 
 ImpactLabel = Literal["positive", "negative", "neutral"]
@@ -89,12 +94,7 @@ class NewsSentimentResult(BaseModel):
     articles: list[NewsArticle] = Field(default_factory=list)
     impact_unavailable: bool = True
     overall_impact: MarketImpactAssessment | None = None
-
-
-class NewsSentimentResponse(BaseModel):
-    request_id: str
-    status: Literal["success", "partial_success", "needs_clarification", "error"]
-    message: str
-    result: NewsSentimentResult | None = None
-    warnings: list[str] = Field(default_factory=list)
     provider_trace: list[ProviderTraceItem] = Field(default_factory=list)
+
+
+NewsSentimentResponse = AgentEnvelope[NewsSentimentResult]

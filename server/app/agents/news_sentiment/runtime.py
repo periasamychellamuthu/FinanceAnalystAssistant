@@ -11,6 +11,7 @@ from abc import ABC, abstractmethod
 from dataclasses import replace
 from datetime import datetime, timezone
 
+from utils.errors import AppError
 from utils.ids import new_request_id
 from app.agents.earnings_call_summariser.schemas import ProviderTraceItem
 from app.providers.model.base import ModelProvider, ModelProviderError
@@ -26,10 +27,11 @@ from .schemas import (
     NewsQualityAssessment,
     NewsQualityJudgeOutput,
     NewsSentimentRequest,
-    NewsSentimentResponse,
     NewsSentimentResult,
+    NewsSentimentResponse,
 )
 
+AGENT = "news_sentiment"
 MAX_ROUNDS = 2
 QUALITY_THRESHOLD = 0.7
 FRESHNESS_WINDOW_SECONDS = 48 * 60 * 60
@@ -64,19 +66,24 @@ class NewsSentimentAgentRuntime(NewsSentimentRuntime):
             ticker_resolution = await get_ticker_resolver().get(request.company_name)
         except Exception as exc:
             message = str(exc) or "Could not resolve a reliable ticker for that company."
-            return NewsSentimentResponse(
-                request_id=request_id,
-                status="needs_clarification",
-                message=message,
-                warnings=[message],
-                provider_trace=[
-                    ProviderTraceItem(
-                        provider="ticker_resolver",
-                        action="resolve_ticker",
-                        status="error",
-                        detail=message,
-                    )
-                ],
+            error = AppError("ticker_resolution_error", message)
+            return NewsSentimentResponse.failed(
+                request_id, AGENT, error, status="needs_input",
+                data=NewsSentimentResult(
+                    company_name=request.company_name,
+                    ticker="",
+                    requested_news_count=request.news_count,
+                    ticker_source="error",
+                    articles=[],
+                    provider_trace=[
+                        ProviderTraceItem(
+                            provider="ticker_resolver",
+                            action="resolve_ticker",
+                            status="error",
+                            detail=message,
+                        )
+                    ],
+                )
             )
 
         company = ticker_resolution.company_name or request.company_name
@@ -114,12 +121,24 @@ class NewsSentimentAgentRuntime(NewsSentimentRuntime):
                 )
             except CompanyNewsProviderError as exc:
                 message = str(exc) or "Company news retrieval failed."
-                return _error_response(
-                    request_id=request_id,
-                    provider_trace=provider_trace,
-                    provider_name=news_provider.name,
-                    action=f"fetch_news_round_{round_number}",
-                    message=message,
+                error = AppError("provider_error", message, retryable=True)
+                return NewsSentimentResponse.failed(
+                    request_id, AGENT, error,
+                    data=NewsSentimentResult(
+                        company_name=company,
+                        ticker=ticker_resolution.ticker,
+                        requested_news_count=request.news_count,
+                        ticker_source=ticker_resolution.source,
+                        articles=[],
+                        provider_trace=provider_trace + [
+                            ProviderTraceItem(
+                                provider=news_provider.name,
+                                action=f"fetch_news_round_{round_number}",
+                                status="error",
+                                detail=message,
+                            )
+                        ],
+                    )
                 )
 
             rounds_completed = round_number
@@ -149,12 +168,24 @@ class NewsSentimentAgentRuntime(NewsSentimentRuntime):
                     judged, impact = await _judge_article_quality(model_provider, candidate, company, ticker_resolution.ticker)
                 except ModelProviderError as exc:
                     message = str(exc) or "Gemini article quality and impact evaluation failed."
-                    return _error_response(
-                        request_id=request_id,
-                        provider_trace=provider_trace,
-                        provider_name=model_provider.name,
-                        action=f"judge_news_quality_round_{round_number}",
-                        message=message,
+                    error = AppError("provider_error", message, retryable=True)
+                    return NewsSentimentResponse.failed(
+                        request_id, AGENT, error,
+                        data=NewsSentimentResult(
+                            company_name=company,
+                            ticker=ticker_resolution.ticker,
+                            requested_news_count=request.news_count,
+                            ticker_source=ticker_resolution.source,
+                            articles=[],
+                            provider_trace=provider_trace + [
+                                ProviderTraceItem(
+                                    provider=model_provider.name,
+                                    action=f"judge_news_quality_round_{round_number}",
+                                    status="error",
+                                    detail=message,
+                                )
+                            ],
+                        )
                     )
 
                 if _is_accepted(judged):
@@ -190,6 +221,7 @@ class NewsSentimentAgentRuntime(NewsSentimentRuntime):
             articles=accepted,
             impact_unavailable=not accepted,
             overall_impact=overall_impact,
+            provider_trace=provider_trace,
         )
         status = "success" if len(accepted) >= request.news_count else "partial_success"
         message = _format_message(result)
@@ -199,14 +231,7 @@ class NewsSentimentAgentRuntime(NewsSentimentRuntime):
                 f"Partial result: {len(accepted)} of {request.news_count} requested articles qualified after {rounds_completed} round(s)."
             )
 
-        return NewsSentimentResponse(
-            request_id=request_id,
-            status=status,
-            message=message,
-            result=result,
-            warnings=warnings,
-            provider_trace=provider_trace,
-        )
+        return NewsSentimentResponse.ok(request_id, AGENT, message, result, warnings=warnings if warnings else None)
 
 
 def _cache_detail(cache_status: str | None, expires_at: str | None) -> str:
@@ -429,29 +454,4 @@ def _format_message(result: NewsSentimentResult) -> str:
     return (
         f"No qualifying recent news passed the quality gate for {result.company_name} (`{result.ticker}`) "
         f"after {result.rounds_completed} round(s); market impact is unavailable."
-    )
-
-
-def _error_response(
-    *,
-    request_id: str,
-    provider_trace: list[ProviderTraceItem],
-    provider_name: str,
-    action: str,
-    message: str,
-) -> NewsSentimentResponse:
-    return NewsSentimentResponse(
-        request_id=request_id,
-        status="error",
-        message=message,
-        warnings=[message],
-        provider_trace=provider_trace
-        + [
-            ProviderTraceItem(
-                provider=provider_name,
-                action=action,
-                status="error",
-                detail=message,
-            )
-        ],
     )
