@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from app.agents.earnings_call_summariser.schemas import EarningsCallSummariserResponse, ProviderTraceItem
 from app.agents.live_price.schemas import LivePriceResponse
 from app.agents.news_sentiment.schemas import NewsSentimentResponse
-from app.agents.ratio_retriever.schemas import RatioRetrieverResponse
+from app.agents.ratio_retriever.schemas import RatioResponse
 
 
 class AssistantQueryRequest(BaseModel):
@@ -22,7 +22,7 @@ class AssistantQueryResponse(BaseModel):
     follow_up_question: str | None = None
     earnings_call_response: EarningsCallSummariserResponse | None = None
     live_price_response: LivePriceResponse | None = None
-    ratio_retriever_response: RatioRetrieverResponse | None = None
+    ratio_retriever_response: RatioResponse | None = None
     news_sentiment_response: NewsSentimentResponse | None = None
     warnings: list[str] = Field(default_factory=list)
     provider_trace: list[ProviderTraceItem] = Field(default_factory=list)

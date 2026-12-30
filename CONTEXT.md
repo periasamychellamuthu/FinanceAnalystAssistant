@@ -89,3 +89,31 @@ A score from 0 to 1 for an article's relevance, credibility, and recency. It det
 ## Market Impact
 
 The qualitative direction of the potential effect of a news article or set of accepted articles on the requested company's stock: Positive, Negative, or Neutral. It describes what the news may imply, not a price forecast or an observed price change.
+
+## Rebalancing Assistant Agent
+
+A specialized agent that evaluates a portfolio against user-provided rules, diagnoses allocation or policy breaches, and proposes auditable trade steps to move the portfolio toward the desired constraints.
+
+## Portfolio Baseline
+
+The currently accepted portfolio state for a rebalancing session, including valuation, holdings, weights, and rules. When the user explicitly updates the baseline, the latest accepted baseline replaces the prior active baseline.
+
+## Source of Truth
+
+The authoritative portfolio facts and hard rules used for deterministic analysis. For the rebalancing workflow, these are the latest accepted user inputs shown in the top source-of-truth section and persisted as factual records.
+
+## Static Client
+
+A temporary selectable client identity used before a full user/account system exists. It scopes the active rebalancing source of truth to a client.
+
+## Hard Constraint
+
+A non-negotiable portfolio rule that recommendations must satisfy or explicitly report as impossible to satisfy. Examples include maximum sector exposure or minimum defensive-sector allocation.
+
+## Episodic Memory
+
+A semantic memory of prior conversation logic, outcomes, market regime context, and lessons learned. It may guide future analysis but does not override source-of-truth portfolio facts or hard constraints.
+
+## Remembered Analysis
+
+A user-approved rebalancing conversation summary saved as episodic memory. It can provide future guidance for the same client, but it is not a portfolio fact and cannot override the source of truth.

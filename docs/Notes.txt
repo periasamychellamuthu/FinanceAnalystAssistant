@@ -2,3 +2,11 @@ PYTHONPATH=. uv run --project server uvicorn app.main:app --app-dir server --rel
 cd web && npm install && npm run dev
 
 Tracing done in flow. But once we go to observability and evals , Tracing is not needed.
+
+I want to build {{assistant name}}
+Requirement: {{requirement}}
+
+GRILL ME WITH DOCS! 
+
+Ask me questions covering our tech stack if you need any clarifications.
+Document all agreed decisions and a Mermaid architecture diagram in GRILL.md, and propose reviewable vertical slices. Wait for my approval before implementing.

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ast
+
 from pydantic import BaseModel
 
 from config.settings import settings
@@ -48,7 +50,7 @@ class GeminiModelProvider:
             raise ModelProviderError(f"Gemini tool-calling model call failed: {exc}") from exc
 
         return ModelChatResponse(
-            content=str(getattr(response, "content", "") or "") or None,
+            content=_content_to_text(getattr(response, "content", "")),
             tool_calls=[
                 ModelToolCall(
                     id=str(call.get("id") or f"call_{index}"),
@@ -60,17 +62,81 @@ class GeminiModelProvider:
         )
 
 
+def _content_to_text(content: object) -> str | None:
+    """
+    Converts model response into plain string.
+
+    Handles these input formats:
+    - Plain string: "I recommend buying 10 shares of AAPL."
+    - Stringified list: "[{'type': 'text', 'text': 'I recommend '}, {'type': 'text', 'text': 'buying 10 shares of AAPL.'}]"
+    - List of blocks: [{"type": "text", "text": "Current breaches: "}, {"type": "text", "text": "Technology sector at 55%"}]
+    - None or empty: returns None
+    """
+    if content is None:
+        return None
+    if isinstance(content, str):
+        stripped = content.strip()
+        if not stripped:    #checks empty string
+            return None
+        parsed_blocks = _parse_stringified_text_blocks(stripped)
+        if parsed_blocks:
+            return parsed_blocks
+        return stripped
+    if isinstance(content, list):
+        return _text_blocks_to_text(content)
+    text = str(content).strip()
+    parsed_blocks = _parse_stringified_text_blocks(text)
+    return parsed_blocks or text or None
+
+
+def _parse_stringified_text_blocks(content: str) -> str | None:
+    """Extract text when a provider accidentally returns text blocks as a string."""
+    if not content.startswith("[") or "text" not in content:
+        return None
+    try:
+        parsed = ast.literal_eval(content)
+    except (SyntaxError, ValueError):
+        return None
+    if not isinstance(parsed, list):
+        return None
+    return _text_blocks_to_text(parsed)
+
+
+def _text_blocks_to_text(blocks: list[object]) -> str | None:
+    parts = []
+    for item in blocks:
+        if isinstance(item, dict):
+            text = item.get("text")
+            if isinstance(text, str) and text.strip():
+                parts.append(text.strip())
+        elif isinstance(item, str) and item.strip():
+            parts.append(item.strip())
+    return "\n\n".join(parts) or None
+
+
 def _gemini_model():
     try:
         from langchain_google_genai import ChatGoogleGenerativeAI
     except ImportError as exc:
         raise ModelProviderError("langchain-google-genai is required for Gemini model calls.") from exc
 
+    kwargs = {}
+    # Newer Gemini models (e.g. gemini-3.5-flash-lite) use fixed sampling and ignore temperature.
+    if not _uses_fixed_sampling(settings.gemini_model_id):
+        kwargs["temperature"] = 0
     return ChatGoogleGenerativeAI(
         model=settings.gemini_model_id,
         google_api_key=settings.gemini_api_key,
-        temperature=0,
+        **kwargs,
     )
+
+
+def _uses_fixed_sampling(model_id: str) -> bool:
+    try:
+        from langchain_google_genai.chat_models import _uses_fixed_sampling_and_disallows_prefill
+    except ImportError:
+        return False
+    return _uses_fixed_sampling_and_disallows_prefill(model_id)
 
 
 def _to_langchain_tool(tool: ModelTool):

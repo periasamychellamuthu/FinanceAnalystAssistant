@@ -1,15 +1,15 @@
-"""Schemas for the ratio retriever specialist agent contract."""
+"""Schemas for the ratio retriever agent: one request model and one flat data model."""
 
 from __future__ import annotations
 
-from typing import Literal
-
 from pydantic import BaseModel, Field, field_validator
 
-from app.agents.earnings_call_summariser.schemas import ProviderTraceItem
+from utils.errors import AgentEnvelope
 
 
-class RatioRetrieverRequest(BaseModel):
+class RatioRequest(BaseModel):
+    """Body of POST /api/agents/ratio-retriever."""
+
     ticker: str = Field(min_length=1, max_length=16)
     company_name: str | None = Field(default=None, min_length=1)
 
@@ -19,53 +19,34 @@ class RatioRetrieverRequest(BaseModel):
         return value.strip().upper()
 
 
-class RatioPeriodResult(BaseModel):
-    type: Literal["annual"] = "annual"
+class RatioData(BaseModel):
+    """Latest annual ratios for one company. Margins/returns are decimals (0.466 = 46.6%)."""
+
+    company: str | None = None
+    ticker: str
     fiscal_year: int | None = None
-    date: str | None = None
+    period_date: str | None = None
+    source: str
 
-
-class ProfitabilityRatioResult(BaseModel):
+    # Profitability
     gross_margin: float | None = None
     operating_margin: float | None = None
     net_profit_margin: float | None = None
     return_on_assets: float | None = None
     return_on_equity: float | None = None
 
-
-class ValuationRatioResult(BaseModel):
+    # Valuation
     price_to_earnings: float | None = None
     price_to_book: float | None = None
     price_to_cash_flow: float | None = None
     ev_to_ebitda: float | None = None
     ev_to_sales: float | None = None
 
-
-class LiquidityRatioResult(BaseModel):
+    # Liquidity
     current_ratio: float | None = None
     quick_ratio: float | None = None
     cash_ratio: float | None = None
     working_capital: float | None = None
 
 
-class RatioSectionsResult(BaseModel):
-    profitability: ProfitabilityRatioResult
-    valuation: ValuationRatioResult
-    liquidity: LiquidityRatioResult
-
-
-class RatioRetrieverResult(BaseModel):
-    company: str | None = None
-    ticker: str
-    period: RatioPeriodResult
-    ratios: RatioSectionsResult
-    source: str
-
-
-class RatioRetrieverResponse(BaseModel):
-    request_id: str
-    status: Literal["success", "needs_clarification", "error"]
-    message: str
-    result: RatioRetrieverResult | None = None
-    warnings: list[str] = Field(default_factory=list)
-    provider_trace: list[ProviderTraceItem] = Field(default_factory=list)
+RatioResponse = AgentEnvelope[RatioData]

@@ -6,15 +6,15 @@ sentiment, and agent outputs are not cached here.
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import AsyncGenerator, Protocol
+from typing import Protocol
 
 from config.settings import settings
+from database.postgres_pool import PostgresPoolStore
 
-_SCHEMA_SQL = Path(__file__).with_name("ticker_cache.sql").read_text(encoding="utf-8")
+_SCHEMA_SQL = Path(__file__).with_name("ticker_store.sql").read_text(encoding="utf-8")
 
 
 @dataclass(frozen=True)
@@ -45,63 +45,22 @@ class TickerLookupCache(Protocol):
         raise NotImplementedError
 
 
-class PostgresTickerLookupCache:
+class PostgresTickerLookupCache(PostgresPoolStore):
     """Small PostgreSQL cache scoped to ticker resolution only."""
 
+    schema_sql = _SCHEMA_SQL
+    unavailable_error = TickerCacheUnavailable
+    store_label = "Ticker lookup cache"
+    autocommit = True
+
     def __init__(self) -> None:
-        self.database_url = settings.database_url
+        super().__init__()
         self.ttl_seconds = settings.ticker_lookup_cache_ttl_seconds
-        self.min_pool_size = settings.ticker_lookup_cache_pool_min_size
-        self.max_pool_size = settings.ticker_lookup_cache_pool_max_size
         self.now_fn = lambda: datetime.now(timezone.utc)
-        self._pool = None
-        self._initialized = False
-
-    async def initialize(self) -> None:
-        """Open the connection pool and initialize the schema once at app startup."""
-
-        if self._initialized:
-            return
-        if not self.database_url:
-            raise TickerCacheUnavailable("DATABASE_URL is not configured for ticker lookup caching.")
-
-        try:
-            from psycopg_pool import AsyncConnectionPool
-        except ImportError as exc:  # pragma: no cover - dependency/configuration issue
-            raise TickerCacheUnavailable("psycopg_pool is required for PostgreSQL ticker lookup caching.") from exc
-
-        try:
-            pool = AsyncConnectionPool(
-                self.database_url,
-                min_size=self.min_pool_size,
-                max_size=self.max_pool_size,
-                kwargs={"autocommit": True},
-                open=False,
-            )
-            await pool.open()
-            await pool.wait()
-            self._pool = pool
-            async with self._connection() as conn:
-                async with conn.cursor() as cursor:
-                    await cursor.execute(_SCHEMA_SQL)
-        except Exception as exc:  # pragma: no cover - depends on local PostgreSQL availability
-            await self.close()
-            if isinstance(exc, TickerCacheUnavailable):
-                raise
-            raise TickerCacheUnavailable(f"Ticker lookup cache is unavailable: {exc}") from exc
-
-        self._initialized = True
-
-    async def close(self) -> None:
-        """Close the app-lifetime PostgreSQL connection pool."""
-
-        pool = self._pool
-        self._pool = None
-        self._initialized = False
-        if pool is not None:
-            await pool.close()
 
     async def get(self, company_name: str) -> TickerCacheRecord | None:
+        await self.initialize()
+
         normalized_company_name = normalize_company_name(company_name)
         now = self.now_fn()
 
@@ -142,6 +101,8 @@ class PostgresTickerLookupCache:
         resolved_company_name: str | None,
         source: str,
     ) -> TickerCacheRecord:
+        await self.initialize()
+
         normalized_company_name = normalize_company_name(company_name)
         resolved_at = self.now_fn()
         expires_at = resolved_at + timedelta(seconds=self.ttl_seconds)
@@ -191,13 +152,6 @@ class PostgresTickerLookupCache:
             resolved_at=resolved_at,
             expires_at=expires_at,
         )
-
-    @asynccontextmanager
-    async def _connection(self) -> AsyncGenerator[object, None]:
-        if self._pool is None:
-            raise TickerCacheUnavailable("Ticker lookup cache has not been initialized.")
-        async with self._pool.connection() as conn:
-            yield conn
 
     @staticmethod
     def _dict_row_factory():

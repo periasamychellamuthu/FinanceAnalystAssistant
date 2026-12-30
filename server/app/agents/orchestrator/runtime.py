@@ -10,7 +10,7 @@ from pydantic import BaseModel, ValidationError
 from app.agents.earnings_call_summariser.schemas import EarningsCallSummariserResponse
 from app.agents.live_price.schemas import LivePriceResponse
 from app.agents.news_sentiment.schemas import NewsSentimentResponse
-from app.agents.ratio_retriever.schemas import RatioRetrieverResponse
+from app.agents.ratio_retriever.schemas import RatioResponse
 
 from app.agents.earnings_call_summariser.schemas import ProviderTraceItem
 from app.agents.orchestrator.schemas import AssistantQueryRequest, AssistantQueryResponse
@@ -43,7 +43,7 @@ from app.tools.schemas import (
 
 PROMPT_PATH = Path(__file__).resolve().parent / "orchestrator.md"
 MAX_TOOL_STEPS = 6
-SpecialistResponse = EarningsCallSummariserResponse | LivePriceResponse | RatioRetrieverResponse | NewsSentimentResponse
+SpecialistResponse = EarningsCallSummariserResponse | LivePriceResponse | RatioResponse | NewsSentimentResponse
 
 
 class FinanceAssistantOrchestratorRuntime:
@@ -120,7 +120,7 @@ class FinanceAssistantOrchestratorRuntime:
                         live_price_response = specialist_response
                         if not from_cache:
                             warnings.extend(specialist_response.warnings)
-                    elif isinstance(specialist_response, RatioRetrieverResponse):
+                    elif isinstance(specialist_response, RatioResponse):
                         ratio_retriever_response = specialist_response
                         if not from_cache:
                             warnings.extend(specialist_response.warnings)
@@ -234,13 +234,13 @@ def _tool_result_message(result: ModelToolResult) -> dict[str, str]:
 def _response_status(
     message: str,
     live_price_response: LivePriceResponse | None,
-    ratio_retriever_response: RatioRetrieverResponse | None,
+    ratio_retriever_response: RatioResponse | None,
     news_sentiment_response: NewsSentimentResponse | None,
 ) -> str:
     if live_price_response is not None and live_price_response.status != "success":
         return live_price_response.status
     if ratio_retriever_response is not None and ratio_retriever_response.status != "success":
-        return ratio_retriever_response.status
+        return "needs_clarification" if ratio_retriever_response.status == "needs_input" else "error"
     if news_sentiment_response is not None and news_sentiment_response.status != "success":
         return news_sentiment_response.status
     return "needs_clarification" if _looks_like_question(message) else "success"

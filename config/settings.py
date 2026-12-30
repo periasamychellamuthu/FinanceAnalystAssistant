@@ -69,13 +69,17 @@ class Settings:
     alpha_vantage_api_key: str | None = None
     tavily_api_key: str | None = None
     database_url: str | None = None
+    rebalancing_chroma_path: str = ".chroma/rebalancing"
+    rebalancing_chroma_collection: str = "rebalancing_episodic_memory"
     ticker_lookup_cache_ttl_seconds: int = 3600
-    ticker_lookup_cache_pool_min_size: int = 1
-    ticker_lookup_cache_pool_max_size: int = 5
+    postgres_pool_min_size: int = 1
+    postgres_pool_max_size: int = 5
     langsmith_tracing: bool = False
     langsmith_project: str | None = None
     langsmith_api_key: str | None = None
     hf_token: str | None = None
+    embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    embedding_provider: str = "local"
 
 
 def _split_csv(value: str | None, default: tuple[str, ...]) -> tuple[str, ...]:
@@ -115,14 +119,18 @@ def load_settings() -> Settings:
         alpha_vantage_api_key=os.getenv("ALPHA_VANTAGE_API_KEY"),
         tavily_api_key=os.getenv("TAVILY_API_KEY"),
         database_url=os.getenv("DATABASE_URL"),
+        rebalancing_chroma_path=os.getenv("REBALANCING_CHROMA_PATH", ".chroma/rebalancing"),
+        rebalancing_chroma_collection=os.getenv("REBALANCING_CHROMA_COLLECTION", "rebalancing_episodic_memory"),
         ticker_lookup_cache_ttl_seconds=int(os.getenv("TICKER_LOOKUP_CACHE_TTL_SECONDS", "3600")),
-        ticker_lookup_cache_pool_min_size=int(os.getenv("TICKER_LOOKUP_CACHE_POOL_MIN_SIZE", "1")),
-        ticker_lookup_cache_pool_max_size=int(os.getenv("TICKER_LOOKUP_CACHE_POOL_MAX_SIZE", "5")),
+        postgres_pool_min_size=int(os.getenv("POSTGRES_POOL_MIN_SIZE", "1")),
+        postgres_pool_max_size=int(os.getenv("POSTGRES_POOL_MAX_SIZE", "5")),
         langsmith_tracing=os.getenv("LANGSMITH_TRACING", "false").strip().lower()
         in {"1", "true", "yes", "on"},
         langsmith_project=os.getenv("LANGSMITH_PROJECT"),
         langsmith_api_key=os.getenv("LANGSMITH_API_KEY"),
         hf_token=os.getenv("HF_TOKEN"),
+        embedding_model=os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2"),
+        embedding_provider=os.getenv("EMBEDDING_PROVIDER", "local").strip().lower(),
     )
 
 

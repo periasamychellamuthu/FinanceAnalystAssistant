@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from database.ticker_cache import TickerCacheUnavailable, TickerLookupCache, get_ticker_lookup_cache
+from database.ticker_store import TickerCacheUnavailable, TickerLookupCache, get_ticker_lookup_cache
 from app.agents.earnings_call_summariser.runtime import EarningsCallSummariserAgentRuntime
 from app.agents.earnings_call_summariser.schemas import (
     EarningsCallSummariserRequest,
@@ -14,7 +14,7 @@ from app.agents.live_price.runtime import LivePriceAgentRuntime
 from app.agents.live_price.schemas import LivePriceRequest, LivePriceResponse
 from app.agents.news_sentiment.schemas import NewsSentimentRequest, NewsSentimentResponse
 from app.agents.ratio_retriever.runtime import RatioRetrieverAgentRuntime
-from app.agents.ratio_retriever.schemas import RatioRetrieverRequest, RatioRetrieverResponse
+from app.agents.ratio_retriever.schemas import RatioRequest, RatioResponse
 from app.providers.model.base import ModelProvider
 from app.providers.period.base import PeriodResolver, PeriodResolverError, PeriodResolution
 from app.providers.period.factory import get_period_resolver
@@ -173,10 +173,10 @@ class RatioTool:
 
     ratio_provider: CompanyRatioProvider | None = None
 
-    async def invoke(self, payload: RunRatioToolInput) -> RatioRetrieverResponse:
+    async def invoke(self, payload: RunRatioToolInput) -> RatioResponse:
         runtime = RatioRetrieverAgentRuntime(ratio_provider=self.ratio_provider)
         return await runtime.invoke(
-            RatioRetrieverRequest(
+            RatioRequest(
                 ticker=payload.ticker.upper(),
                 company_name=payload.company_name,
             )
@@ -199,3 +199,4 @@ class NewsSentimentTool:
                 news_count=payload.news_count,
             )
         )
+

@@ -14,8 +14,11 @@ from app.api.health import router as health_router
 from app.api.live_price import router as live_price_router
 from app.api.news_sentiment import router as news_sentiment_router
 from app.api.ratio_retriever import router as ratio_retriever_router
+from app.api.rebalancing_assistant import router as rebalancing_assistant_router
 from config.settings import settings
-from database.ticker_cache import (
+from database.rebalance_persistence_store import close_rebalancing_persistence_store
+from database.rebalancing_episodic_memory import close_rebalancing_episodic_memory_store
+from database.ticker_store import (
     TickerCacheUnavailable,
     close_ticker_lookup_cache,
     initialize_ticker_lookup_cache,
@@ -32,6 +35,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         await close_ticker_lookup_cache()
+        await close_rebalancing_persistence_store()
+        await close_rebalancing_episodic_memory_store()
 
 
 def create_app() -> FastAPI:
@@ -51,6 +56,7 @@ def create_app() -> FastAPI:
     app.include_router(live_price_router)
     app.include_router(ratio_retriever_router)
     app.include_router(news_sentiment_router)
+    app.include_router(rebalancing_assistant_router)
     return app
 
 

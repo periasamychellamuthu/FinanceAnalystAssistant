@@ -63,3 +63,9 @@ docs/yfinance-and-api-limits.md
 !.agents/skills/grill-with-docs/
 !.agents/skills/grilling/
 !.agents/skills/research/
+
+# Local code review notes
+review/
+
+# Local ChromaDB episodic memory data
+.chroma/
