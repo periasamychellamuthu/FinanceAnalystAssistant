@@ -14,21 +14,18 @@ from app.agents.ratio_retriever.schemas import RatioResponse
 
 from app.agents.earnings_call_summariser.schemas import ProviderTraceItem
 from app.agents.orchestrator.schemas import AssistantQueryRequest, AssistantQueryResponse
-from app.tools.finance import (
-    EarningsCallPeriodResolverTool,
-    EarningsCallSummariserTool,
-    LivePriceTool,
-    OrchestratorToolError,
-    NewsSentimentTool,
-    RatioTool,
-    TickerResolverTool,
-)
+from app.agents.earnings_call_summariser.agent_as_tool import EarningsCallSummariserTool
+from app.agents.live_price.agent_as_tool import LivePriceTool
+from app.agents.news_sentiment.agent_as_tool import NewsSentimentTool
+from app.agents.ratio_retriever.agent_as_tool import RatioTool
+from app.tools.finance import OrchestratorToolError
+from app.providers.ticker.factory import get_ticker_resolver
 from app.providers.model.base import ModelProvider, ModelToolResult
 from app.providers.model.factory import get_model_provider
-from app.providers.period.base import PeriodResolver
+from app.providers.period.base import PeriodResolver, PeriodResolverError
+from app.providers.period.factory import get_period_resolver
 from app.providers.price.base import LatestStockPriceProvider
 from app.providers.ratios.base import CompanyRatioProvider
-from app.providers.ticker.base import TickerResolver
 from app.providers.transcript.base import TranscriptProvider
 from app.tools.registry import finance_model_tools
 from app.tools.schemas import (
@@ -52,18 +49,16 @@ class FinanceAssistantOrchestratorRuntime:
     def __init__(
         self,
         model_provider: ModelProvider | None = None,
-        ticker_resolver: TickerResolver | None = None,
-        transcript_provider: TranscriptProvider | None = None,
         period_resolver: PeriodResolver | None = None,
         price_provider: LatestStockPriceProvider | None = None,
         ratio_provider: CompanyRatioProvider | None = None,
+        transcript_provider: TranscriptProvider | None = None,
     ) -> None:
         self.model_provider = model_provider
-        self.ticker_resolver = ticker_resolver
-        self.transcript_provider = transcript_provider
         self.period_resolver = period_resolver
         self.price_provider = price_provider
         self.ratio_provider = ratio_provider
+        self.transcript_provider = transcript_provider
 
     async def invoke(self, request: AssistantQueryRequest) -> AssistantQueryResponse:
         model_provider = self.model_provider or get_model_provider()
@@ -175,20 +170,29 @@ class FinanceAssistantOrchestratorRuntime:
 
         if name == "resolve_ticker":
             payload = ResolveTickerToolInput.model_validate(args)
-            result = await TickerResolverTool(self.ticker_resolver).invoke(payload)
+            ticker_resolver = get_ticker_resolver()
+            result = await ticker_resolver.get(payload.company_name)
             content = json.dumps(result.__dict__, default=str)
             specialist_response = None
         elif name == "resolve_earnings_call_period":
             payload = ResolveEarningsCallPeriodToolInput.model_validate(args)
-            result = await EarningsCallPeriodResolverTool(self.period_resolver).invoke(payload)
-            content = json.dumps(_model_dump(result), default=str)
+            resolver = self.period_resolver or get_period_resolver()
+            try:
+                result = await resolver.resolve_targets(
+                    payload.ticker.upper(),
+                    payload.company_name,
+                    payload.period,
+                )
+                content = json.dumps(_model_dump(result), default=str)
+            except PeriodResolverError as exc:
+                raise OrchestratorToolError(str(exc)) from exc
             specialist_response = None
         elif name == "run_earnings_call_summariser":
             payload = RunEarningsCallSummariserToolInput.model_validate(args)
             result = await EarningsCallSummariserTool(
-                transcript_provider=self.transcript_provider,
                 model_provider=model_provider,
                 period_resolver=self.period_resolver,
+                transcript_provider=self.transcript_provider,
             ).invoke(payload)
             content = result.model_dump_json()
             specialist_response = result

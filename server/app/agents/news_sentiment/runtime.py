@@ -17,8 +17,8 @@ from app.providers.model.base import ModelProvider, ModelProviderError
 from app.providers.model.factory import get_model_provider
 from app.providers.news.base import CompanyNewsArticle, CompanyNewsProvider, CompanyNewsProviderError
 from app.providers.news.factory import get_company_news_provider, get_web_search_news_provider
-from app.tools.finance import OrchestratorToolError, TickerResolverTool
-from app.tools.schemas import ResolveTickerToolInput
+from app.providers.ticker.factory import get_ticker_resolver
+from app.tools.finance import OrchestratorToolError
 
 from .schemas import (
     MarketImpactAssessment,
@@ -48,12 +48,10 @@ class NewsSentimentAgentRuntime(NewsSentimentRuntime):
 
     def __init__(
         self,
-        ticker_tool: TickerResolverTool | None = None,
         news_provider: CompanyNewsProvider | None = None,
         model_provider: ModelProvider | None = None,
         web_search_news_provider: CompanyNewsProvider | None = None,
     ) -> None:
-        self.ticker_tool = ticker_tool or TickerResolverTool()
         self.news_provider = news_provider
         self.model_provider = model_provider
         self.web_search_news_provider = web_search_news_provider
@@ -63,10 +61,8 @@ class NewsSentimentAgentRuntime(NewsSentimentRuntime):
         provider_trace: list[ProviderTraceItem] = []
 
         try:
-            ticker_resolution = await self.ticker_tool.invoke(
-                ResolveTickerToolInput(company_name=request.company_name)
-            )
-        except OrchestratorToolError as exc:
+            ticker_resolution = await get_ticker_resolver().get(request.company_name)
+        except Exception as exc:
             message = str(exc) or "Could not resolve a reliable ticker for that company."
             return NewsSentimentResponse(
                 request_id=request_id,
@@ -75,7 +71,7 @@ class NewsSentimentAgentRuntime(NewsSentimentRuntime):
                 warnings=[message],
                 provider_trace=[
                     ProviderTraceItem(
-                        provider="ticker_fetching_tool",
+                        provider="ticker_resolver",
                         action="resolve_ticker",
                         status="error",
                         detail=message,

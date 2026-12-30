@@ -34,8 +34,8 @@ from database.rebalance_persistence_store import RebalancingPersistenceStore, Re
 from database.rebalancing_episodic_memory import RebalancingEpisodicMemoryStore
 from app.providers.model.base import ModelProvider, ModelProviderError
 from app.providers.model.factory import get_model_provider
-from app.tools.finance import OrchestratorToolError, TickerResolverTool
-from app.tools.schemas import ResolveTickerToolInput
+from app.providers.ticker.factory import get_ticker_resolver
+from app.tools.finance import OrchestratorToolError
 from utils.errors import AppError
 from utils.ids import new_request_id
 
@@ -81,12 +81,10 @@ class RebalancingAssistantRuntime:
 
     def __init__(
         self,
-        ticker_tool: TickerResolverTool | None = None,
         persistence_store: RebalancingPersistenceStore | None = None,
         episodic_memory_store: RebalancingEpisodicMemoryStore | None = None,
         model_provider: ModelProvider | None = None,
     ) -> None:
-        self.ticker_tool = ticker_tool or TickerResolverTool()
         self.model_provider = model_provider
         self.persistence_store = persistence_store
         self.episodic_memory_store = episodic_memory_store
@@ -99,9 +97,9 @@ class RebalancingAssistantRuntime:
         for holding in request.holdings:
             try:
                 ticker_resolutions.append(
-                    await self.ticker_tool.invoke(ResolveTickerToolInput(company_name=holding.company_name))
+                    await get_ticker_resolver().get(holding.company_name)
                 )
-            except OrchestratorToolError as exc:
+            except Exception as exc:
                 raise RebalancingBaselineError(
                     f'Could not resolve ticker for holding company name: "{holding.company_name}". '
                     "Please enter the listed company name more clearly."
