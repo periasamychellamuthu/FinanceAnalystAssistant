@@ -1426,3 +1426,83 @@ flowchart LR
 1. **database/**: add `latest_analysis JSONB` to `rebalancing_client_drafts`; store method to delete all episodes for a client (Postgres + Chroma).
 2. **server/**: assistant LLM with `update_draft` / `run_analysis` tools; analysis cached on draft change; `RebalancingChatRequest.history` (max 10 turns); Remember stores last turn + changes + analysis summary; `DELETE /{client_id}/memory`; tests with fake model.
 3. **web/**: Investment and Draft forms side by side, chat panel with history, "Remember my decision" button, "Clear memory" action, changed-field highlighting, "Apply draft to investment" label.
+
+## 27. Architecture Refinements — Wrapper Removal & Standardization (approved)
+
+### Wrapper Removal (Slice: tools cleanup)
+
+**Problem:** Wrapper classes like `TickerResolverTool` and `EarningsCallPeriodResolverTool` added unnecessary indirection. Caching logic was incorrectly placed in wrappers instead of base providers.
+
+**Decisions:**
+- **`TickerResolverTool` removed** — Caching logic moved to `TickerResolver` base class (`server/app/providers/ticker/base.py`). Base class now has `get()` method that handles cache lookup → resolution → cache storage. Child classes only implement `resolve()` (abstract, no caching).
+- **`EarningsCallPeriodResolverTool` removed** — Orchestrator calls `period_resolver.resolve_targets()` directly.
+- **All agents call providers directly** — No wrapper layer needed.
+- **`server/app/tools/finance.py`** — Now only contains `OrchestratorToolError` (can be deleted if unused).
+- **`server/app/agents/orchestrator/tools.py`** — Deleted (compatibility shim, never used).
+
+**Caching pattern in `TickerResolver.get()`:**
+```python
+async def get(self, company_name: str) -> TickerResolution:
+    # 1. Try cache lookup
+    # 2. If cache hit: return with cache_status="hit"
+    # 3. If cache miss/unavailable: call resolve() (abstract, implemented by child)
+    # 4. Store in cache (if available)
+    # 5. Return with cache_status="stored" / "unavailable"
+```
+
+**Status:** Implemented. Tests passing.
+
+### Agent Standardization (Slice: error handling consistency)
+
+**Problem:** Each specialist agent had different error handling patterns, response shapes, and status codes. UI had to special-case every agent.
+
+**Decisions:**
+- **All agents use `AppError` from `utils.errors`** — Consistent error codes (`invalid_ticker`, `provider_error`, `not_found`) and `retryable` flag.
+- **All agents use `AgentEnvelope[T]`** — Standard response shape with `request_id`, `agent`, `status` (success/needs_input/error), `message`, `data`, `warnings`, `error`.
+- **Consistent error handling pattern:**
+  ```python
+  try:
+      result = await provider.method()
+  except ProviderNotFoundError:
+      return Response.failed(request_id, AGENT, AppError("invalid_ticker", MESSAGE), status="needs_input")
+  except ProviderError as exc:
+      error = AppError("provider_error", str(exc), retryable=True)
+      return Response.failed(request_id, AGENT, error)
+  return Response.ok(request_id, AGENT, message, data)
+  ```
+- **`AGENT` constant** — Module-level constant in each agent (`AGENT = "live_price"`, `AGENT = "news_sentiment"`, etc.).
+- **`Response.ok()` / `Response.failed()`** — Helper methods on `AgentEnvelope`.
+
+**Agents standardized:**
+- ✅ `ratio_retriever` (reference pattern)
+- ✅ `live_price`
+- ✅ `news_sentiment`
+- ✅ `earnings_call_summariser`
+- ✅ `rebalancing_assistant` (already used pattern)
+
+**Agent wrappers exposed as tools:**
+- Pattern: `server/app/agents/<agent_name>/agent_as_tool.py`
+- Contains tool wrapper for orchestrator to call (e.g., `LivePriceTool`, `NewsSentimentTool`)
+- Keeps agent-specific tool logic with the agent, not in centralized `tools/` directory
+
+**Status:** Implemented. 77 tests passing.
+
+### File Structure Changes
+
+**Deleted:**
+- `server/app/agents/orchestrator/tools.py` — Compatibility shim, never imported
+- `server/app/tools/finance.py` — Wrapper classes removed (only `OrchestratorToolError` remains)
+
+**Added:**
+- `server/app/agents/earnings_call_summariser/agent_as_tool.py`
+- `server/app/agents/live_price/agent_as_tool.py`
+- `server/app/agents/ratio_retriever/agent_as_tool.py`
+- `server/app/agents/news_sentiment/agent_as_tool.py`
+
+**Modified:**
+- `server/app/providers/ticker/base.py` — Added caching to `get()` method
+- `server/app/agents/orchestrator/runtime.py` — Direct provider calls, removed wrapper imports
+- All agent `runtime.py` files — Standardized error handling with `AppError`
+- All agent `schemas.py` files — `Response = AgentEnvelope[Data]` type aliases
+
+**Status:** Complete. All imports updated, tests passing.

@@ -18,7 +18,6 @@ from app.agents.earnings_call_summariser.agent_as_tool import EarningsCallSummar
 from app.agents.live_price.agent_as_tool import LivePriceTool
 from app.agents.news_sentiment.agent_as_tool import NewsSentimentTool
 from app.agents.ratio_retriever.agent_as_tool import RatioTool
-from app.tools.finance import OrchestratorToolError
 from app.providers.ticker.factory import get_ticker_resolver
 from app.providers.model.base import ModelProvider, ModelToolResult
 from app.providers.model.factory import get_model_provider
@@ -125,7 +124,7 @@ class FinanceAssistantOrchestratorRuntime:
                             warnings.extend(specialist_response.warnings)
                     status = "cached" if from_cache else "success"
                     content = result
-                except (OrchestratorToolError, ValidationError, ValueError) as exc:
+                except (ValidationError, ValueError) as exc:
                     status = "error"
                     content = json.dumps({"error": str(exc)}, default=str)
 
@@ -185,7 +184,7 @@ class FinanceAssistantOrchestratorRuntime:
                 )
                 content = json.dumps(_model_dump(result), default=str)
             except PeriodResolverError as exc:
-                raise OrchestratorToolError(str(exc)) from exc
+                raise ValueError(str(exc)) from exc
             specialist_response = None
         elif name == "run_earnings_call_summariser":
             payload = RunEarningsCallSummariserToolInput.model_validate(args)
@@ -212,7 +211,7 @@ class FinanceAssistantOrchestratorRuntime:
             content = result.model_dump_json()
             specialist_response = result
         else:
-            raise OrchestratorToolError(f"Unsupported tool: {name}")
+            raise ValueError(f"Unsupported tool: {name}")
 
         tool_cache[cache_key] = (content, specialist_response)
         return content, specialist_response, False

@@ -35,7 +35,6 @@ from database.rebalancing_episodic_memory import RebalancingEpisodicMemoryStore
 from app.providers.model.base import ModelProvider, ModelProviderError
 from app.providers.model.factory import get_model_provider
 from app.providers.ticker.factory import get_ticker_resolver
-from app.tools.finance import OrchestratorToolError
 from utils.errors import AppError
 from utils.ids import new_request_id
 

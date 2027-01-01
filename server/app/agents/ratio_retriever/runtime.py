@@ -39,7 +39,7 @@ class RatioRetrieverAgentRuntime(RatioRetrieverRuntime):
         provider = self.ratio_provider or get_company_ratio_provider()
 
         try:
-            latest = await provider.get_latest_annual_ratios(request.ticker, request.company_name)
+            latest = await provider.get_latest_annual_ratios(request.ticker)
         except CompanyRatioNotFoundError:
             return RatioResponse.failed(
                 request_id, AGENT, AppError("invalid_ticker", INVALID_TICKER_MESSAGE), status="needs_input"

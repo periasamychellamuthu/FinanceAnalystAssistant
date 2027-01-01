@@ -19,7 +19,6 @@ from app.providers.model.factory import get_model_provider
 from app.providers.news.base import CompanyNewsArticle, CompanyNewsProvider, CompanyNewsProviderError
 from app.providers.news.factory import get_company_news_provider, get_web_search_news_provider
 from app.providers.ticker.factory import get_ticker_resolver
-from app.tools.finance import OrchestratorToolError
 
 from .schemas import (
     MarketImpactAssessment,

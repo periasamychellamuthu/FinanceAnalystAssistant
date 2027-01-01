@@ -15,6 +15,7 @@ from .base import (
     RatioPeriod,
     ValuationRatios,
 )
+from .cache import get_ratio_cache
 
 try:  # pragma: no cover - import availability is exercised through runtime configuration.
     import yfinance as yf
@@ -27,10 +28,35 @@ class YFinanceCompanyRatioProvider(CompanyRatioProvider):
 
     name = "yfinance"
 
-    async def get_latest_annual_ratios(self, ticker: str, company_name: str | None = None) -> CompanyRatios:
-        return await asyncio.to_thread(self._get_latest_annual_ratios_sync, ticker, company_name)
+    def __init__(self) -> None:
+        """Initialize YFinance ratio provider."""
+        self._cache = get_ratio_cache()
 
-    def _get_latest_annual_ratios_sync(self, ticker: str, company_name: str | None = None) -> CompanyRatios:
+    async def get_latest_annual_ratios(self, ticker: str) -> CompanyRatios:
+        """Get latest annual ratios for current year."""
+        # Get current year and call get_annual_ratios_for_year
+        current_year = asyncio.to_thread(lambda: __import__('datetime').datetime.now().year)
+        year = await current_year
+        return await self.get_annual_ratios_for_year(ticker, year)
+
+    async def get_annual_ratios_for_year(self, ticker: str, year: int) -> CompanyRatios:
+        """Get annual ratios for a specific year."""
+        return await asyncio.to_thread(self._get_annual_ratios_sync, ticker, year)
+
+    async def get_financials_for_year(self, ticker: str, year: int) -> dict[str, float | None]:
+        """Get income statement for a specific year."""
+        return await asyncio.to_thread(self._get_financials_sync, ticker, year)
+
+    async def get_balance_sheet_for_year(self, ticker: str, year: int) -> dict[str, float | None]:
+        """Get balance sheet for a specific year."""
+        return await asyncio.to_thread(self._get_balance_sheet_sync, ticker, year)
+
+    async def get_cashflow_for_year(self, ticker: str, year: int) -> dict[str, float | None]:
+        """Get cash flow statement for a specific year."""
+        return await asyncio.to_thread(self._get_cashflow_sync, ticker, year)
+
+    def _get_annual_ratios_sync(self, ticker: str, year: int) -> CompanyRatios:
+        """Sync implementation for getting annual ratios."""
         if yf is None:
             raise CompanyRatioProviderError("yfinance is required for ratio retrieval fallback.")
 
@@ -38,48 +64,52 @@ class YFinanceCompanyRatioProvider(CompanyRatioProvider):
         if not symbol:
             raise CompanyRatioNotFoundError("Ticker is required for ratio retrieval.")
 
-        try:
-            y_ticker = yf.Ticker(symbol)
-            info = _safe_info(y_ticker)
-            financials = _safe_frame(getattr(y_ticker, "financials", None))
-            balance_sheet = _safe_frame(getattr(y_ticker, "balance_sheet", None))
-            cashflow = _safe_frame(getattr(y_ticker, "cashflow", None))
-        except Exception as exc:
-            raise CompanyRatioProviderError(f"YFinance ratio lookup failed for {symbol}: {exc}") from exc
+        # Get raw data from yfinance (cached)
+        raw_data = self._fetch_raw_yf_data(symbol)
+        
+        info = raw_data["info"]
+        financials = raw_data["financials"]
+        balance_sheet = raw_data["balance_sheet"]
+        cashflow = raw_data["cashflow"]
 
         if not info and _is_empty_frame(financials) and _is_empty_frame(balance_sheet):
             raise CompanyRatioNotFoundError(
-                "Need more clarification on the ticker. It is invalid. Need more clarification on that."
+                f"No financial data found for {symbol}. It may be an invalid ticker."
             )
 
-        total_revenue = _row_number(financials, "Total Revenue", "totalRevenue")
-        gross_profit = _row_number(financials, "Gross Profit", "grossProfit")
-        operating_income = _row_number(financials, "Operating Income", "operatingIncome")
-        net_income = _row_number(financials, "Net Income", "netIncome")
-        total_assets = _row_number(balance_sheet, "Total Assets", "totalAssets")
+        # Filter data for specific year
+        financials_year = _filter_frame_by_year(financials, year)
+        balance_sheet_year = _filter_frame_by_year(balance_sheet, year)
+        cashflow_year = _filter_frame_by_year(cashflow, year)
+
+        total_revenue = _row_number(financials_year, "Total Revenue", "totalRevenue")
+        gross_profit = _row_number(financials_year, "Gross Profit", "grossProfit")
+        operating_income = _row_number(financials_year, "Operating Income", "operatingIncome")
+        net_income = _row_number(financials_year, "Net Income", "netIncome")
+        total_assets = _row_number(balance_sheet_year, "Total Assets", "totalAssets")
         shareholder_equity = _row_number(
-            balance_sheet,
+            balance_sheet_year,
             "Stockholders Equity",
             "Total Stockholder Equity",
             "totalStockholderEquity",
         )
-        current_assets = _row_number(balance_sheet, "Current Assets", "Total Current Assets", "totalCurrentAssets")
+        current_assets = _row_number(balance_sheet_year, "Current Assets", "Total Current Assets", "totalCurrentAssets")
         current_liabilities = _row_number(
-            balance_sheet,
+            balance_sheet_year,
             "Current Liabilities",
             "Total Current Liabilities",
             "totalCurrentLiabilities",
         )
         cash = _row_number(
-            balance_sheet,
+            balance_sheet_year,
             "Cash And Cash Equivalents",
             "Cash Cash Equivalents And Short Term Investments",
             "cashAndCashEquivalents",
         )
-        inventory = _row_number(balance_sheet, "Inventory", "inventory") or 0.0
-        short_term_investments = _row_number(balance_sheet, "Other Short Term Investments", "shortTermInvestments") or 0.0
-        receivables = _row_number(balance_sheet, "Receivables", "Net Receivables", "netReceivables") or 0.0
-        operating_cash_flow = _row_number(cashflow, "Operating Cash Flow", "Total Cash From Operating Activities")
+        inventory = _row_number(balance_sheet_year, "Inventory", "inventory") or 0.0
+        short_term_investments = _row_number(balance_sheet_year, "Other Short Term Investments", "shortTermInvestments") or 0.0
+        receivables = _row_number(balance_sheet_year, "Receivables", "Net Receivables", "netReceivables") or 0.0
+        operating_cash_flow = _row_number(cashflow_year, "Operating Cash Flow", "Total Cash From Operating Activities")
         market_cap = _first_number(info, "marketCap")
         enterprise_value = _first_number(info, "enterpriseValue")
         ebitda = _first_number(info, "ebitda")
@@ -87,11 +117,11 @@ class YFinanceCompanyRatioProvider(CompanyRatioProvider):
 
         return CompanyRatios(
             ticker=symbol,
-            company_name=company_name or _first_string(info, "longName", "shortName"),
+            company_name=_first_string(info, "longName", "shortName"),
             period=RatioPeriod(
                 type="annual",
-                fiscal_year=_latest_frame_year(financials) or _latest_frame_year(balance_sheet),
-                date=_latest_frame_date(financials) or _latest_frame_date(balance_sheet),
+                fiscal_year=year,
+                date=f"{year}-12-31",
             ),
             profitability=ProfitabilityRatios(
                 gross_margin=_first_number(info, "grossMargins") or _safe_divide(gross_profit, total_revenue),
@@ -120,6 +150,99 @@ class YFinanceCompanyRatioProvider(CompanyRatioProvider):
             source=self.name,
         )
 
+    def _fetch_raw_yf_data(self, symbol: str) -> dict[str, Any]:
+        """Fetch raw yfinance data once and cache it.
+        
+        Returns:
+            Dict with financials, balance_sheet, cashflow, info
+        """
+        # Check if raw data already cached
+        cached_raw = asyncio.run(self._cache.get(symbol, 0, "raw_data"))
+        if cached_raw is not None:
+            return cached_raw
+        
+        try:
+            y_ticker = yf.Ticker(symbol)
+            raw_data = {
+                "info": _safe_info(y_ticker),
+                "financials": _safe_frame(getattr(y_ticker, "financials", None)),
+                "balance_sheet": _safe_frame(getattr(y_ticker, "balance_sheet", None)),
+                "cashflow": _safe_frame(getattr(y_ticker, "cashflow", None)),
+            }
+        except Exception as exc:
+            raise CompanyRatioProviderError(f"YFinance data fetch failed for {symbol}: {exc}") from exc
+        
+        # Cache raw data (year=0 for shared raw data)
+        asyncio.run(self._cache.store(symbol, 0, "raw_data", raw_data))
+        
+        return raw_data
+
+    def _get_financials_sync(self, ticker: str, year: int) -> dict[str, float | None]:
+        """Sync implementation for getting financials."""
+        symbol = ticker.strip().upper()
+        
+        # Get raw data (uses cache if available)
+        raw_data = self._fetch_raw_yf_data(symbol)
+        financials = raw_data["financials"]
+        
+        # Filter for year and compute
+        financials_year = _filter_frame_by_year(financials, year)
+        return {
+            "total_revenue": _row_number(financials_year, "Total Revenue", "totalRevenue"),
+            "gross_profit": _row_number(financials_year, "Gross Profit", "grossProfit"),
+            "operating_income": _row_number(financials_year, "Operating Income", "operatingIncome"),
+            "net_income": _row_number(financials_year, "Net Income", "netIncome"),
+            "ebitda": _first_number(raw_data["info"], "ebitda"),
+        }
+
+    def _get_balance_sheet_sync(self, ticker: str, year: int) -> dict[str, float | None]:
+        """Sync implementation for getting balance sheet."""
+        symbol = ticker.strip().upper()
+        
+        # Get raw data (uses cache if available)
+        raw_data = self._fetch_raw_yf_data(symbol)
+        balance_sheet = raw_data["balance_sheet"]
+        
+        # Filter for year and compute
+        balance_sheet_year = _filter_frame_by_year(balance_sheet, year)
+        return {
+            "total_assets": _row_number(balance_sheet_year, "Total Assets", "totalAssets"),
+            "total_liabilities": _row_number(balance_sheet_year, "Total Liabilities", "totalLiabilities"),
+            "total_equity": _row_number(
+                balance_sheet_year,
+                "Stockholders Equity",
+                "Total Stockholder Equity",
+                "totalStockholderEquity",
+            ),
+            "current_assets": _row_number(balance_sheet_year, "Current Assets", "totalCurrentAssets"),
+            "current_liabilities": _row_number(balance_sheet_year, "Current Liabilities", "totalCurrentLiabilities"),
+            "cash": _row_number(
+                balance_sheet_year,
+                "Cash And Cash Equivalents",
+                "cashAndCashEquivalents",
+            ),
+            "inventory": _row_number(balance_sheet_year, "Inventory", "inventory"),
+        }
+
+    def _get_cashflow_sync(self, ticker: str, year: int) -> dict[str, float | None]:
+        """Sync implementation for getting cash flow."""
+        symbol = ticker.strip().upper()
+        
+        # Get raw data (uses cache if available)
+        raw_data = self._fetch_raw_yf_data(symbol)
+        cashflow = raw_data["cashflow"]
+        
+        # Filter for year and compute
+        cashflow_year = _filter_frame_by_year(cashflow, year)
+        return {
+            "operating_cash_flow": _row_number(cashflow_year, "Operating Cash Flow", "Total Cash From Operating Activities"),
+            "investing_cash_flow": _row_number(cashflow_year, "Investments", "Total Cash From Investing Activities"),
+            "financing_cash_flow": _row_number(cashflow_year, "Financing", "Total Cash From Financing Activities"),
+            "free_cash_flow": _row_number(cashflow_year, "Free Cash Flow"),
+        }
+
+
+# helpers
 
 def _safe_info(y_ticker: Any) -> dict[str, Any]:
     try:
@@ -216,3 +339,62 @@ def _safe_divide(numerator: float | None, denominator: float | None) -> float | 
     if numerator is None or denominator in {None, 0}:
         return None
     return numerator / denominator
+
+
+def _filter_frame_by_year(frame: Any, target_year: int) -> Any:
+    """Filter dataframe to get data for specific year.
+    
+    Args:
+        frame: pandas DataFrame or None
+        target_year: Year to filter by
+        
+    Returns:
+        Filtered DataFrame or original if filtering not possible
+    """
+    if frame is None or _is_empty_frame(frame):
+        return frame
+    
+    try:
+        columns = list(frame.columns)
+        if not columns:
+            return frame
+            
+        # Find column matching target year
+        for col in columns:
+            col_year = _extract_year_from_column(col)
+            if col_year == target_year:
+                # Return frame with only this column
+                return frame[[col]]
+        
+        # If exact year not found, return original (fallback)
+        return frame
+        
+    except Exception:
+        return frame
+
+
+def _extract_year_from_column(col: Any) -> int | None:
+    """Extract year from column name or date.
+    
+    Args:
+        col: Column name or date object
+        
+    Returns:
+        Year as int or None
+    """
+    try:
+        # Try as date object
+        if hasattr(col, 'year'):
+            return col.year
+        
+        # Try as string
+        col_str = str(col)
+        # Look for 4-digit year pattern
+        import re
+        match = re.search(r'\b(20\d{2}|19\d{2})\b', col_str)
+        if match:
+            return int(match.group(1))
+        
+        return None
+    except Exception:
+        return None

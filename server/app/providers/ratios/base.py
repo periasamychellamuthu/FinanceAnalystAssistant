@@ -66,5 +66,26 @@ class CompanyRatioProvider(ABC):
     name: str
 
     @abstractmethod
-    async def get_latest_annual_ratios(self, ticker: str, company_name: str | None = None) -> CompanyRatios:
+    async def get_latest_annual_ratios(self, ticker: str) -> CompanyRatios:
+        """Get latest annual ratios for current year."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def get_annual_ratios_for_year(self, ticker: str, year: int) -> CompanyRatios:
+        """Get annual ratios for a specific year."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def get_financials_for_year(self, ticker: str, year: int) -> dict[str, float | None]:
+        """Get income statement for a specific year."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def get_balance_sheet_for_year(self, ticker: str, year: int) -> dict[str, float | None]:
+        """Get balance sheet for a specific year."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def get_cashflow_for_year(self, ticker: str, year: int) -> dict[str, float | None]:
+        """Get cash flow statement for a specific year."""
         raise NotImplementedError

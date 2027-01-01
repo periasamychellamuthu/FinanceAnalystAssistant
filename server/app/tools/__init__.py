@@ -1,6 +1,5 @@
 """Reusable finance assistant tools."""
 
-from app.tools.finance import OrchestratorToolError
 from app.tools.registry import finance_model_tools
 from app.tools.schemas import (
     ResolveEarningsCallPeriodToolInput,
@@ -12,7 +11,7 @@ from app.tools.schemas import (
 )
 
 __all__ = [
-    "OrchestratorToolError",
+
     "finance_model_tools",
     "ResolveEarningsCallPeriodToolInput",
     "ResolveTickerToolInput",
